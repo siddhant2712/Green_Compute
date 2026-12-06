@@ -7,6 +7,10 @@ MAX_PROMPT_CHARS = 4000
 REGIONS = {"UK", "IN", "DE", "US"}
 
 
+class TokenEstimateRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=MAX_PROMPT_CHARS)
+
+
 class TaskCreate(BaseModel):
     priority: Literal["urgent", "deferrable"] = "deferrable"
     payload: Dict[str, Any] = Field(default_factory=dict)

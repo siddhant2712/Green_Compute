@@ -108,6 +108,18 @@ export const getStats = async () => (await api.get<Stats>('/stats')).data;
 export const submitTask = async (priority: string, payload: Record<string, string>) =>
   (await api.post<TaskResponse>('/tasks', { priority, payload })).data;
 
+export interface TokenEstimate {
+  prompt_tokens: number;
+  method: 'gemini' | 'approximate';
+  model: string | null;
+  typical_task_tokens: number | null;
+  typical_task_energy_wh: number | null;
+  past_tasks: number;
+}
+
+export const estimateTokens = async (prompt: string) =>
+  (await api.post<TokenEstimate>('/estimate', { prompt })).data;
+
 export const getTasks = async () => (await api.get<TaskResponse[]>('/tasks')).data;
 
 export const verifyCertificate = async (id: string, sig: string) =>

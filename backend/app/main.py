@@ -11,10 +11,11 @@ from sqlmodel import Session, func, select
 
 from app.agents.graph import app_graph
 from app.core.config import check_production_settings, settings
+from app.core.llm import MockLLM, get_llm
 from app.core.registry import registry
 from app.db.models import PriorityLevel, Task, TaskStatus
 from app.db.service import DBService, get_session, init_db, requeue_orphaned_tasks
-from app.schemas.task import TaskCreate, TaskResponse
+from app.schemas.task import TaskCreate, TaskResponse, TokenEstimateRequest
 from app.services.task_runner import execute_task, resume_ready_tasks
 from app.utils.reporting import generate_certificate, verify_url
 from app.utils.security import verify_certificate
@@ -55,22 +56,31 @@ async def on_startup():
 # ---------- helpers ----------
 
 _recent_submissions: dict[str, deque] = defaultdict(deque)
+_recent_estimates: dict[str, deque] = defaultdict(deque)
 
 
-def rate_limit(request: Request) -> None:
-    """In-memory per-IP limit on task submissions, to protect the Gemini quota on a public demo."""
-    limit = settings.RATE_LIMIT_PER_HOUR
+def _check_window(request: Request, windows: dict[str, deque], limit: int, what: str) -> None:
     if limit <= 0:
         return
     forwarded = request.headers.get("x-forwarded-for", "")
     ip = forwarded.split(",")[0].strip() or (request.client.host if request.client else "unknown")
     now = time.time()
-    window = _recent_submissions[ip]
+    window = windows[ip]
     while window and now - window[0] > 3600:
         window.popleft()
     if len(window) >= limit:
-        raise HTTPException(status_code=429, detail=f"Rate limit reached: {limit} tasks per hour. Try again later.")
+        raise HTTPException(status_code=429, detail=f"Rate limit reached: {limit} {what} per hour. Try again later.")
     window.append(now)
+
+
+def rate_limit(request: Request) -> None:
+    """In-memory per-IP limit on task submissions, to protect the Gemini quota on a public demo."""
+    _check_window(request, _recent_submissions, settings.RATE_LIMIT_PER_HOUR, "tasks")
+
+
+def estimate_rate_limit(request: Request) -> None:
+    """Token estimates call Gemini's (free) token counter; cap them so the endpoint can't be abused."""
+    _check_window(request, _recent_estimates, settings.RATE_LIMIT_PER_HOUR * 20, "estimates")
 
 
 def task_name(task: Task) -> str:
@@ -192,6 +202,39 @@ async def get_stats(session: Session = Depends(get_session)):
         "actual_emissions_g": actual,
         "saved_g": baseline - actual,
         "reduction_percent": round((baseline - actual) / baseline * 100, 1) if baseline else 0.0,
+    }
+
+
+# ---------- token estimate ----------
+
+@app.post("/estimate", dependencies=[Depends(estimate_rate_limit)])
+async def estimate_tokens(request: TokenEstimateRequest, session: Session = Depends(get_session)):
+    """How many tokens a prompt will use before it is submitted.
+
+    prompt_tokens is Gemini's own count of the prompt. The reply's length can't be known in advance, so
+    typical_task_tokens is the median measured total (prompt + reply) of past completed tasks.
+    """
+    prompt_tokens, method = None, "approximate"
+    llm = get_llm()
+    if not isinstance(llm, MockLLM):
+        try:
+            prompt_tokens = await asyncio.to_thread(llm.get_num_tokens, request.prompt)
+            method = "gemini"
+        except Exception as e:
+            print(f"Token count failed, using approximation: {e}")
+    if prompt_tokens is None:
+        prompt_tokens = max(1, len(request.prompt) // 4)  # ~4 characters per token
+
+    past = sorted(session.exec(select(Task.tokens_used).where(
+        Task.status == TaskStatus.COMPLETED, Task.tokens_used.is_not(None))).all())
+    typical = past[len(past) // 2] if past else None
+    return {
+        "prompt_tokens": prompt_tokens,
+        "method": method,
+        "model": settings.GEMINI_MODEL if method == "gemini" else None,
+        "typical_task_tokens": typical,
+        "typical_task_energy_wh": round(typical / 1000 * settings.ENERGY_WH_PER_1K_TOKENS, 4) if typical else None,
+        "past_tasks": len(past),
     }
 
 

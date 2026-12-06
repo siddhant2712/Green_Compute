@@ -46,7 +46,7 @@ Deployment: `render.yaml` (Render Blueprint: Postgres + API + static site with a
 
 ## Architecture
 
-- `backend/app/main.py`: routes (`/carbon`, `/forecast`, `/grid-mix`, `/stats`, `/tasks`, `/verify/{id}`,
+- `backend/app/main.py`: routes (`/carbon`, `/forecast`, `/grid-mix`, `/stats`, `/estimate` (prompt token count), `/tasks`, `/verify/{id}`,
   `/certificate/{id}`, `/health`), the per-IP rate limit, `to_response()`, and the worker loop started on startup.
 - `backend/app/agents/`: LangGraph decision graph, triage → scheduler → END. It decides; it does not run the task.
 - `backend/app/services/task_runner.py`: `execute_task()` runs the prompt on Gemini and stores tokens, intensities,

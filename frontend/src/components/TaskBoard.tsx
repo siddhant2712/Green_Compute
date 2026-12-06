@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Send, Clock, CheckCircle2, PauseCircle, AlertCircle, FileText, Activity, ShieldCheck, ChevronDown, XCircle,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { certificateUrl, errorMessage, formatCO2, parseUtc, submitTask } from '../api';
-import type { TaskResponse } from '../api';
+import { certificateUrl, errorMessage, estimateTokens, formatCO2, parseUtc, submitTask } from '../api';
+import type { TaskResponse, TokenEstimate } from '../api';
 
 interface Props {
   tasks: TaskResponse[];
@@ -47,6 +47,22 @@ const TaskBoard: React.FC<Props> = ({ tasks, onTaskSubmitted, mode = 'submission
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [estimate, setEstimate] = useState<{ prompt: string; result: TokenEstimate | null } | null>(null);
+
+  // Ask the backend how many tokens the prompt uses, once typing pauses
+  useEffect(() => {
+    const text = prompt.trim();
+    if (mode !== 'submission' || !text) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      estimateTokens(text)
+        .then((result) => { if (!cancelled) setEstimate({ prompt: text, result }); })
+        .catch(() => { if (!cancelled) setEstimate({ prompt: text, result: null }); });
+    }, 600);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [prompt, mode]);
+
+  const currentEstimate = prompt.trim() && estimate?.prompt === prompt.trim() ? estimate : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,6 +112,30 @@ const TaskBoard: React.FC<Props> = ({ tasks, onTaskSubmitted, mode = 'submission
                 />
                 <span className="absolute bottom-4 right-8 text-[10px] text-slate-600 font-mono">{prompt.length}/{MAX_PROMPT}</span>
               </div>
+              {prompt.trim() && (
+                <div className="flex flex-col md:flex-row md:items-center md:justify-center gap-1 md:gap-3 px-4 text-[11px] text-slate-400 text-center">
+                  {!currentEstimate ? (
+                    <span className="text-slate-600">Counting tokens...</span>
+                  ) : !currentEstimate.result ? (
+                    <span className="text-slate-600">Token estimate unavailable</span>
+                  ) : (
+                    <>
+                      <span>
+                        Prompt: <b className="text-white font-mono">{currentEstimate.result.prompt_tokens.toLocaleString()}</b> tokens
+                        <span className="text-slate-600"> ({currentEstimate.result.method === 'gemini' ? 'counted by Gemini' : 'approx. 4 characters per token'})</span>
+                      </span>
+                      {currentEstimate.result.typical_task_tokens != null && (
+                        <span>
+                          <span className="hidden md:inline text-slate-700 mr-3">·</span>
+                          Whole task incl. reply: typically ~<b className="text-white font-mono">{currentEstimate.result.typical_task_tokens.toLocaleString()}</b> tokens
+                          {currentEstimate.result.typical_task_energy_wh != null && <> ≈ {currentEstimate.result.typical_task_energy_wh} Wh</>}
+                          <span className="text-slate-600"> (median of {currentEstimate.result.past_tasks} past task{currentEstimate.result.past_tasks === 1 ? '' : 's'})</span>
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
             <div className="flex flex-col md:flex-row items-center justify-center gap-4">
               <div className="relative w-full md:w-auto">
@@ -229,6 +269,7 @@ const TaskBoard: React.FC<Props> = ({ tasks, onTaskSubmitted, mode = 'submission
                           <div className="text-right">
                             <p className="text-[10px] uppercase text-slate-500 font-bold tracking-widest mb-1">Saved</p>
                             <p className="text-green-400 font-bold text-sm tracking-tighter">{formatCO2(task.emissions_saved)} <span className="text-[10px] font-normal">CO₂</span></p>
+                            <p className="text-[10px] text-slate-500 font-mono mt-0.5">{task.tokens_used?.toLocaleString()} tokens</p>
                           </div>
                           <a
                             href={certificateUrl(task.request_id)}
