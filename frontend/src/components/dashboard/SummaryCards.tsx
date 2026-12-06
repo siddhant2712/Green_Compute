@@ -4,39 +4,51 @@ import { Zap, Leaf } from 'lucide-react';
 import { formatCO2, getGridMix } from '../../api';
 import type { GridMix, Stats } from '../../api';
 
-const LOW_CARBON = new Set(['wind', 'solar', 'hydro', 'nuclear', 'biomass']);
+const LOW_CARBON = new Set(['wind', 'solar', 'hydro', 'nuclear', 'biomass', 'geothermal']);
 
 const REGION_NAMES: Record<string, string> = {
   UK: 'UK', IN: 'India', DE: 'Germany', US: 'USA West',
 };
 
-// Only the UK has a live generation-mix source; the other regions are simulated and have no fuel breakdown
+const LIVE_LABEL: Record<string, string> = {
+  UK: 'Live · National Grid ESO', DE: 'Live · Energy-Charts', US: 'Live · California ISO',
+};
+
+// Live fuel mix for the selected region; simulated regions (or a live feed that is down) have no fuel breakdown
 export const EnergyMixCard: React.FC<{ region?: string; intensity?: number }> = ({ region = 'UK', intensity }) => {
-  const [mix, setMix] = useState<GridMix | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState<GridMix | null>(null);
+  const [failedRegion, setFailedRegion] = useState<string | null>(null);
+  const mix = loaded?.region === region ? loaded : null;
+  const failed = failedRegion === region;
+  const name = REGION_NAMES[region] ?? region;
 
   useEffect(() => {
-    const load = () => getGridMix().then(m => { setMix(m); setFailed(false); }).catch(() => setFailed(true));
-    load();
+    let cancelled = false;
+    const load = () =>
+      getGridMix(region)
+        .then(m => { if (!cancelled) { setLoaded(m); setFailedRegion(null); } })
+        .catch(() => { if (!cancelled) setFailedRegion(region); });
+    const first = setTimeout(load, 0);
     const id = setInterval(load, 5 * 60_000);
-    return () => clearInterval(id);
-  }, []);
+    return () => { cancelled = true; clearTimeout(first); clearInterval(id); };
+  }, [region]);
 
-  if (region !== 'UK') {
-    const name = REGION_NAMES[region] ?? region;
+  if (mix && !mix.available) {
     return (
       <div className="glass p-8 rounded-[32px] h-full flex flex-col relative overflow-hidden">
         <div className="mb-6">
           <h3 className="text-[10px] font-bold tracking-[0.2em] uppercase text-slate-500 mb-1">{name} Generation Mix</h3>
-          <span className="text-[10px] font-bold text-amber-400/80 uppercase tracking-widest">Simulated region · no live data</span>
+          <span className="text-[10px] font-bold text-amber-400/80 uppercase tracking-widest">Simulated · no live data</span>
         </div>
         <div className="m-auto text-center max-w-xs">
           <Zap className="mx-auto mb-3 text-slate-700" size={28} />
           <p className="text-sm text-slate-300 mb-2">No generation-mix data for {name}.</p>
           <p className="text-xs text-slate-500 leading-relaxed">
-            This region's carbon intensity comes from a time-of-day model
+            {region === 'IN'
+              ? 'There is no free live grid feed for India, so its'
+              : "Its live feed is unavailable right now, so this region's"} carbon intensity comes from a time-of-day model
             {intensity != null && <> (currently <b className="text-slate-300">{Math.round(intensity)} g/kWh</b>, simulated)</>}
-            , not a live grid feed, so there is no real fuel breakdown to show. Select the UK to see live data.
+            , and there is no real fuel breakdown to show.
           </p>
         </div>
       </div>
@@ -49,10 +61,10 @@ export const EnergyMixCard: React.FC<{ region?: string; intensity?: number }> = 
     <div className="glass p-8 rounded-[32px] h-full flex flex-col relative overflow-hidden">
       <div className="flex justify-between items-start mb-6">
         <div>
-          <h3 className="text-[10px] font-bold tracking-[0.2em] uppercase text-slate-500 mb-1">UK Generation Mix</h3>
-          <span className="text-[10px] font-bold text-green-500/80 uppercase tracking-widest">Live · National Grid ESO</span>
+          <h3 className="text-[10px] font-bold tracking-[0.2em] uppercase text-slate-500 mb-1">{name} Generation Mix</h3>
+          <span className="text-[10px] font-bold text-green-500/80 uppercase tracking-widest" title={mix?.source}>{LIVE_LABEL[region] ?? 'Live'}</span>
         </div>
-        {mix && (
+        {mix?.low_carbon_percent != null && (
           <div className="text-right">
             <p className="text-2xl font-bold tracking-tighter text-white">{mix.low_carbon_percent}%</p>
             <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">Low-carbon</p>
@@ -61,7 +73,7 @@ export const EnergyMixCard: React.FC<{ region?: string; intensity?: number }> = 
       </div>
 
       {failed && !mix ? (
-        <p className="text-xs text-slate-500 m-auto">UK generation data is unavailable right now.</p>
+        <p className="text-xs text-slate-500 m-auto">{name} generation data is unavailable right now.</p>
       ) : !mix ? (
         <div className="m-auto w-8 h-8 border-2 border-green-500/20 border-t-green-500 rounded-full animate-spin" />
       ) : (

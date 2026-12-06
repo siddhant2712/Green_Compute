@@ -6,7 +6,8 @@ Method (shown on every certificate):
   actual_g     = energy_kwh * grid intensity where and when it actually ran
   saved_g      = baseline_g - actual_g   (0 for urgent tasks, negative if it ran on a dirtier grid)
 
-Token counts come from Gemini. Grid intensities are live for the UK and simulated for other regions.
+Token counts come from Gemini. Grid intensities are live for the UK (forecast), Germany (estimated from the
+live mix) and USA West (CAISO); India is simulated. See live_providers.py.
 The energy-per-token factor is a published-order-of-magnitude estimate, configurable in settings.
 """
 from dataclasses import dataclass

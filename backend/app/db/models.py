@@ -44,6 +44,7 @@ class Task(SQLModel, table=True):
     p30_threshold: float = Field(default=0.0)
     baseline_intensity: Optional[float] = Field(default=None)   # UK grid at submission = "run now" baseline
     execution_intensity: Optional[float] = Field(default=None)  # Grid where/when it actually ran
+    execution_data: Optional[str] = Field(default=None)  # "live" or "simulated": where execution_intensity came from
     tokens_used: Optional[int] = Field(default=None)            # Reported by Gemini
     energy_kwh: Optional[float] = Field(default=None)           # Estimated from tokens_used
     baseline_emissions: float = Field(default=0.0)

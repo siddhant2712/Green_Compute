@@ -1,4 +1,5 @@
 import abc
+import asyncio
 from datetime import datetime, timedelta
 from typing import List, Dict, Any, Optional
 import httpx
@@ -27,6 +28,7 @@ class UKCarbonProvider(BaseCarbonProvider):
     """Live data from the GB National Grid ESO Carbon Intensity API."""
     simulated = False
     source = "National Grid ESO Carbon Intensity API (live)"
+    forecast_kind = "forecast"
     BASE_URL = "https://api.carbonintensity.org.uk"
     FALLBACK_INTENSITY = 150.0
     FALLBACK_P30 = 120.0
@@ -100,6 +102,7 @@ class SimulatedRegionalProvider(BaseCarbonProvider):
     """
     simulated = True
     source = "Simulated (time-of-day model, not live data)"
+    forecast_kind = "simulated"
 
     def __init__(self, name: str, base: float, variation: float, hour_offset: int):
         self.name = name
@@ -131,11 +134,18 @@ class SimulatedRegionalProvider(BaseCarbonProvider):
 
 class GlobalCarbonRegistry:
     def __init__(self):
+        # Imported here because live_providers builds on the classes above
+        from app.core.live_providers import CaliforniaCaisoProvider, GermanyEnergyChartsProvider
+
         self.providers = {
             "UK": UKCarbonProvider(),
-            "IN": SimulatedRegionalProvider("India", base=450, variation=150, hour_offset=5), # High base, solar dependent
-            "DE": SimulatedRegionalProvider("Germany", base=250, variation=100, hour_offset=1), # Mixed renewables
-            "US": SimulatedRegionalProvider("USA-West", base=200, variation=80, hour_offset=-8) # Low base, high hydro/solar
+            # No free live feed for India: simulated, and labelled as such everywhere
+            "IN": SimulatedRegionalProvider("India", base=450, variation=150, hour_offset=5),
+            # Live feeds; each falls back to its simulated model (and says so) if the feed is down
+            "DE": GermanyEnergyChartsProvider(
+                SimulatedRegionalProvider("Germany", base=250, variation=100, hour_offset=1)),
+            "US": CaliforniaCaisoProvider(
+                SimulatedRegionalProvider("USA-West", base=200, variation=80, hour_offset=-8)),
         }
         # Latency penalties in ms equivalent carbon (Simulated)
         self.latency_penalties = {
@@ -149,10 +159,9 @@ class GlobalCarbonRegistry:
         return {r: {"simulated": p.simulated, "source": p.source} for r, p in self.providers.items()}
 
     async def get_all_intensities(self) -> Dict[str, float]:
-        res = {}
-        for region, provider in self.providers.items():
-            res[region] = await provider.get_current_intensity()
-        return res
+        regions = list(self.providers)
+        values = await asyncio.gather(*(self.providers[r].get_current_intensity() for r in regions))
+        return dict(zip(regions, values))
 
     async def get_best_region(self) -> Dict[str, Any]:
         """

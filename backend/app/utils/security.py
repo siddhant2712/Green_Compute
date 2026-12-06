@@ -16,7 +16,8 @@ def certificate_payload(task) -> str:
         f"{task.baseline_emissions:.9f}",
         f"{task.actual_emissions:.9f}",
         f"{task.carbon_saved:.9f}",
-    ])
+        # Appended only when set, so certificates issued before this field existed still verify
+    ] + ([task.execution_data] if getattr(task, "execution_data", None) else []))
 
 
 def sign_certificate(task) -> str:

@@ -48,7 +48,7 @@ const DashboardView: React.FC<Props> = ({ status, tasks, stats, apiOnline, selec
           transition={{ duration: 0.6 }}
           className="md:col-span-2 lg:col-span-12 xl:col-span-5 h-[480px]"
         >
-          <IntensityGraph current={status.current} region={selectedRegion} />
+          <IntensityGraph current={status.region === selectedRegion ? status.current : undefined} region={selectedRegion} />
         </motion.div>
 
         <motion.div

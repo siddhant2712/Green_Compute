@@ -112,7 +112,10 @@ def generate_certificate(task, task_name: str, region_source: str) -> bytes:
     pdf.section("Measurements")
     pdf.row("Baseline grid", f"{task.baseline_intensity:.0f} gCO2/kWh  (UK grid when submitted, live)")
     pdf.row("Execution grid", f"{task.execution_intensity:.0f} gCO2/kWh  ({task.execution_region} grid, {region_source})")
-    pdf.row("Green threshold (P30)", f"{task.p30_threshold:.0f} gCO2/kWh  (30th percentile of 48h forecast)")
+    # Germany and USA West publish no forecast, so their live P30 comes from the measured past 1-2 days
+    p30_basis = ("measured past 1-2 days" if task.execution_data == "live" and task.execution_region in ("DE", "US")
+                 else "48h forecast")
+    pdf.row("Green threshold (P30)", f"{task.p30_threshold:.0f} gCO2/kWh  (30th percentile of {p30_basis})")
     pdf.row("Tokens processed", f"{task.tokens_used:,}  (reported by the model)")
     pdf.row("Estimated energy", f"{task.energy_kwh * 1000:.4f} Wh  ({settings.ENERGY_WH_PER_1K_TOKENS} Wh per 1,000 tokens)")
     pdf.row("Baseline emissions", fmt_grams(task.baseline_emissions))
@@ -126,8 +129,10 @@ def generate_certificate(task, task_name: str, region_source: str) -> bytes:
         "Emissions = estimated energy x grid carbon intensity. Energy is estimated from the tokens the model "
         "reported, using the factor above. The baseline is what the same work would have emitted on the UK grid "
         "at the moment it was submitted; actual is the grid where and when it ran. UK intensity comes live from "
-        "the National Grid ESO Carbon Intensity API; other regions are a simulated time-of-day model and are "
-        "labelled as such. Figures are estimates for demonstrating carbon-aware scheduling, not audited "
+        "the National Grid ESO Carbon Intensity API. Germany is estimated from its live generation mix (Energy-Charts, "
+        "Fraunhofer ISE) with National Grid ESO emission factors; USA West is California ISO's live CO2 emissions "
+        "divided by demand. India is a simulated time-of-day model, as is any region whose live feed is down; the "
+        "Execution grid line above says which applied. Figures are estimates for demonstrating carbon-aware scheduling, not audited "
         "emissions accounting."), new_x="LMARGIN", new_y="NEXT")
 
     pdf.section("Verification")

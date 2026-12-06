@@ -16,8 +16,8 @@ const REGIONS = [
   { value: 'auto', label: '🌐 Auto (lowest carbon)', flag: '🌐' },
   { value: 'UK', label: '🇬🇧 United Kingdom (live)', flag: '🇬🇧' },
   { value: 'IN', label: '🇮🇳 India (simulated)', flag: '🇮🇳' },
-  { value: 'DE', label: '🇩🇪 Germany (simulated)', flag: '🇩🇪' },
-  { value: 'US', label: '🇺🇸 USA West (simulated)', flag: '🇺🇸' },
+  { value: 'DE', label: '🇩🇪 Germany (live)', flag: '🇩🇪' },
+  { value: 'US', label: '🇺🇸 USA West · California (live)', flag: '🇺🇸' },
 ];
 
 const MAX_PROMPT = 4000;

@@ -47,6 +47,7 @@ class TaskResponse(BaseModel):
     p30_threshold: Optional[float] = None
     baseline_intensity: Optional[float] = None
     execution_intensity: Optional[float] = None
+    execution_data: Optional[str] = None
     tokens_used: Optional[int] = None
     energy_kwh: Optional[float] = None
     baseline_emissions: float = 0.0

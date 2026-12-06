@@ -153,7 +153,7 @@ const App: React.FC = () => {
         <div className="max-w-[1400px] mx-auto px-6 flex flex-col md:flex-row gap-3 justify-between md:items-center text-[10px] text-slate-600 font-bold uppercase tracking-[0.2em]">
           <span>© 2026 Green-Compute</span>
           <span className="normal-case tracking-normal font-medium text-slate-500">
-            UK grid data: National Grid ESO Carbon Intensity API (live). India, Germany and US: simulated.
+            Grid data: UK from National Grid ESO, Germany from Energy-Charts (Fraunhofer ISE, CC BY 4.0), USA West from California ISO, all live. India: simulated.
           </span>
         </div>
       </footer>

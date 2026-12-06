@@ -51,8 +51,13 @@ Deployment: `render.yaml` (Render Blueprint: Postgres + API + static site with a
 - `backend/app/agents/`: LangGraph decision graph, triage → scheduler → END. It decides; it does not run the task.
 - `backend/app/services/task_runner.py`: `execute_task()` runs the prompt on Gemini and stores tokens, intensities,
   emissions and the signature. Used right after scheduling and by `resume_ready_tasks()` for paused tasks.
-- `backend/app/core/`: `carbon_service.py` (UK provider is live; IN/DE/US are `SimulatedRegionalProvider` with
-  `simulated = True`), `emissions.py` (the savings formula), `llm.py`, `config.py`, `registry.py`.
+- `backend/app/core/`: `carbon_service.py` (UK provider: live forecast; IN is `SimulatedRegionalProvider`),
+  `live_providers.py` (DE from Energy-Charts, US from CAISO: live, no forecast, so P30 comes from measured history;
+  they fall back to their simulated model, with `simulated` true, when the feed is down), `emissions.py` (the savings
+  formula), `llm.py`, `config.py`, `registry.py`.
+- Energy-Charts allows ~2 requests a minute per IP: keep the provider cache (`cache_minutes`) when changing it.
+- A task's `execution_data` ("live"/"simulated") is recorded when it runs and is signed only when set, so older
+  certificates still verify.
 - `backend/app/utils/`: `reporting.py` (PDF via fpdf2) and `security.py` (HMAC over `certificate_payload()`).
 - `backend/app/db/`: SQLModel tables and `init_db()`.
 - `frontend/src/api.ts`: axios client, all response types, and `formatCO2` / `parseUtc` helpers.

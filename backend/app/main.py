@@ -108,6 +108,7 @@ def to_response(task: Task) -> dict:
         "p30_threshold": task.p30_threshold,
         "baseline_intensity": task.baseline_intensity,
         "execution_intensity": task.execution_intensity,
+        "execution_data": task.execution_data,
         "tokens_used": task.tokens_used,
         "energy_kwh": task.energy_kwh,
         "baseline_emissions": task.baseline_emissions,
@@ -162,22 +163,30 @@ async def get_forecast(region: str = Query(default="UK")):
         "region": region,
         "simulated": provider.simulated,
         "source": provider.source,
+        # "forecast": the next 48 h; "history": measured past 1-2 days (no forecast published); "simulated"
+        "kind": provider.forecast_kind,
         "p30_threshold": await provider.get_p30_threshold(),
         "points": [{"time": f.timestamp.isoformat() + "Z", "intensity": f.intensity} for f in forecast],
     }
 
 
 @app.get("/grid-mix")
-async def get_grid_mix():
-    """Live GB generation mix (only the UK has a real data source)."""
+async def get_grid_mix(region: str = Query(default="UK")):
+    """Live generation mix for the region. available is false for simulated regions, which have no fuel data."""
+    check_region(region)
+    provider = registry.providers[region]
+    await provider.get_current_intensity()  # loads a live feed first, so `simulated` reflects its current state
+    if provider.simulated or not hasattr(provider, "get_generation_mix"):
+        return {"region": region, "available": False, "source": provider.source, "mix": [], "low_carbon_percent": None}
     try:
-        mix = await registry.providers["UK"].get_generation_mix()
+        mix = await provider.get_generation_mix()
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"UK generation data unavailable: {e}")
-    low_carbon = {"wind", "solar", "hydro", "nuclear", "biomass"}
+        raise HTTPException(status_code=503, detail=f"{region} generation data unavailable: {e}")
+    low_carbon = {"wind", "solar", "hydro", "nuclear", "biomass", "geothermal"}
     return {
-        "region": "UK",
-        "source": registry.providers["UK"].source,
+        "region": region,
+        "available": True,
+        "source": provider.source,
         "mix": mix,
         "low_carbon_percent": round(sum(m["perc"] for m in mix if m["fuel"] in low_carbon), 1),
     }
@@ -331,6 +340,7 @@ async def verify_task(request_id: str, sig: str, session: Session = Depends(get_
         "region_data_source": provider.source if provider else None,
         "baseline_intensity": task.baseline_intensity,
         "execution_intensity": task.execution_intensity,
+        "execution_data": task.execution_data,
         "p30_threshold": task.p30_threshold,
         "tokens_used": task.tokens_used,
         "energy_kwh": task.energy_kwh,
@@ -350,8 +360,12 @@ async def get_pdf_certificate(request_id: str, session: Session = Depends(get_se
         raise HTTPException(status_code=400, detail="Certificate only available for completed tasks")
     if task.tokens_used is None or task.baseline_intensity is None:
         raise HTTPException(status_code=400, detail="This task finished before real measurements were recorded; submit it again for a certificate")
-    provider = registry.providers.get(task.execution_region or "UK", registry.providers["UK"])
-    pdf = generate_certificate(task, task_name(task), "simulated data" if provider.simulated else "live data")
+    if task.execution_data:
+        data_label = f"{task.execution_data} data"
+    else:  # tasks completed before execution_data was recorded
+        provider = registry.providers.get(task.execution_region or "UK", registry.providers["UK"])
+        data_label = "simulated data" if provider.simulated else "live data"
+    pdf = generate_certificate(task, task_name(task), data_label)
     return Response(content=pdf, media_type="application/pdf", headers={
         "Content-Disposition": f'inline; filename="Green-Compute_Certificate_{request_id[:8]}.pdf"'
     })

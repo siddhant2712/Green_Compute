@@ -32,7 +32,10 @@ and every completed task gets a signed PDF certificate that anyone can verify on
 | Figure | Source |
 | :--- | :--- |
 | UK carbon intensity, 48h forecast, P30 threshold, generation mix | **Live** — National Grid ESO Carbon Intensity API |
-| India, Germany, US intensity | **Simulated** time-of-day model, labelled "Sim" throughout the app |
+| Germany intensity and generation mix | **Live mix** from [Energy-Charts](https://energy-charts.info) (Fraunhofer ISE, CC BY 4.0), 15-minutely and ~1–2 h behind; intensity **estimated** from the mix with National Grid ESO emission factors |
+| USA West (California) intensity and generation mix | **Live** — California ISO "Today's Outlook": CAISO's reported CO₂ emissions ÷ demand, every 5 minutes |
+| Germany and USA West P30 threshold | Neither source publishes a carbon forecast, so P30 is the 30th percentile of the **measured** past 1–2 days, and the chart shows that history |
+| India intensity | **Simulated** time-of-day model (no free live feed), labelled "Sim" throughout the app. Germany or USA West also fall back to this, labelled, if their feed is down |
 | AI triage decision and model output | **Live** — Google Gemini |
 | Tokens processed per task | **Measured** — reported by Gemini |
 | Energy per task | **Estimated** — tokens × `ENERGY_WH_PER_1K_TOKENS` (default 0.3 Wh per 1,000 tokens) |

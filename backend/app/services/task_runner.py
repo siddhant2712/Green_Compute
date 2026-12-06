@@ -23,6 +23,7 @@ async def execute_task(session: Session, task: Task, reason: str = "") -> Task:
     region = task.assigned_region or "UK"
     provider = registry.providers.get(region, registry.providers["UK"])
     intensity = await provider.get_current_intensity()
+    data_kind = "simulated" if provider.simulated else "live"  # read after the fetch: a live feed can fall back
 
     task.status = TaskStatus.RUNNING
     task.started_at = datetime.utcnow()
@@ -48,6 +49,7 @@ async def execute_task(session: Session, task: Task, reason: str = "") -> Task:
     task.completed_at = datetime.utcnow().replace(microsecond=0)
     task.execution_region = region
     task.execution_intensity = intensity
+    task.execution_data = data_kind
     task.tokens_used = result["tokens_used"]
     task.model_name = _model_name()
     task.energy_kwh = figures.energy_kwh

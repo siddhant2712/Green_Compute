@@ -4,7 +4,8 @@ import { getForecast } from '../../api';
 import type { Forecast } from '../../api';
 
 interface Props {
-  current: number;
+  /** Measured intensity now; undefined while the selected region's status is still loading */
+  current?: number;
   region?: string;
 }
 
@@ -36,37 +37,48 @@ const IntensityGraph: React.FC<Props> = ({ current, region = 'UK' }) => {
     return () => { cancelled = true; clearTimeout(first); clearInterval(id); };
   }, [region]);
 
+  // Regions without a published forecast send their measured past 1-2 days instead
+  const isHistory = forecast?.kind === 'history';
+
   const data = useMemo(() => {
     if (!forecast) return [];
     return forecast.points.map((p, i) => ({
       time: p.time,
-      // The first slot is "now": show the measured value rather than the forecast
-      intensity: i === 0 ? current : Math.round(p.intensity),
+      // In a forecast the first slot is "now": show the measured value rather than the forecast
+      intensity: i === 0 && forecast.kind !== 'history' && current != null ? current : Math.round(p.intensity),
     }));
   }, [forecast, current]);
+  // "Now" is the first forecast slot, or the latest measurement in a history
+  const nowPoint = isHistory ? data[data.length - 1] : data[0];
 
   const p30 = forecast?.p30_threshold ?? 0;
   const greenSlots = data.filter(d => d.intensity <= p30).length;
-  const yMax = Math.ceil((Math.max(current, ...data.map(d => d.intensity)) * 1.15) / 50) * 50 || 300;
+  const yMax = Math.ceil((Math.max(current ?? 0, ...data.map(d => d.intensity)) * 1.15) / 50) * 50 || 300;
 
   return (
     <div className="glass p-8 rounded-[32px] h-full flex flex-col relative overflow-hidden">
       <div className="flex justify-between items-start mb-6">
         <div>
           <h3 className="text-[10px] font-bold tracking-[0.2em] uppercase text-slate-500 mb-1">
-            Grid Carbon Intensity · Next 48h
+            Grid Carbon Intensity · {isHistory ? 'Past 48h' : 'Next 48h'}
           </h3>
           <div className="flex items-center gap-2">
             <div className={`w-1.5 h-1.5 rounded-full ${forecast?.simulated ? 'bg-amber-400' : 'bg-green-500 animate-pulse'}`}></div>
             <span className={`text-[10px] font-bold uppercase tracking-widest ${forecast?.simulated ? 'text-amber-400/80' : 'text-slate-400'}`}>
-              {forecast ? (forecast.simulated ? `${region} · simulated data` : `${region} · live forecast`) : region}
+              {forecast
+                ? forecast.simulated ? `${region} · simulated data`
+                  : isHistory ? `${region} · live, measured · no forecast published`
+                  : `${region} · live forecast`
+                : region}
             </span>
           </div>
         </div>
         <div className="text-right">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-0.5">Now</p>
+          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-0.5">
+            {isHistory && nowPoint ? `Latest · ${fmt(nowPoint.time, tz, { hour: '2-digit', minute: '2-digit' })}` : 'Now'}
+          </p>
           <p className="text-sm font-bold font-mono text-white">
-            {Math.round(current)} <span className="text-[9px] text-slate-500">gCO₂/kWh</span>
+            {nowPoint ? Math.round(nowPoint.intensity) : current != null ? Math.round(current) : '–'} <span className="text-[9px] text-slate-500">gCO₂/kWh</span>
           </p>
         </div>
       </div>
@@ -122,8 +134,8 @@ const IntensityGraph: React.FC<Props> = ({ current, region = 'UK' }) => {
                 fill="url(#colorIntensity)"
                 animationDuration={1200}
               />
-              {data.length > 0 && (
-                <ReferenceDot x={data[0].time} y={current} r={6} fill="#fff" stroke="#22c55e" strokeWidth={3} />
+              {nowPoint && (
+                <ReferenceDot x={nowPoint.time} y={nowPoint.intensity} r={6} fill="#fff" stroke="#22c55e" strokeWidth={3} />
               )}
             </AreaChart>
           </ResponsiveContainer>
@@ -134,7 +146,7 @@ const IntensityGraph: React.FC<Props> = ({ current, region = 'UK' }) => {
         <span>Times in {region} local time</span>
         {forecast && (
           <span className="text-slate-400">
-            {greenSlots} of {data.length} slots below P30
+            {greenSlots} of {data.length} {isHistory ? 'readings' : 'slots'} below P30
           </span>
         )}
       </div>

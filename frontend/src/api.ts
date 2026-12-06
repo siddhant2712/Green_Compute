@@ -45,15 +45,18 @@ export interface Forecast {
   region: string;
   simulated: boolean;
   source: string;
+  /** forecast: next 48 h; history: measured past 1-2 days (region publishes no forecast); simulated */
+  kind: 'forecast' | 'history' | 'simulated';
   p30_threshold: number;
   points: { time: string; intensity: number }[];
 }
 
 export interface GridMix {
   region: string;
+  available: boolean;
   source: string;
   mix: { fuel: string; perc: number }[];
-  low_carbon_percent: number;
+  low_carbon_percent: number | null;
 }
 
 export interface Stats {
@@ -83,6 +86,7 @@ export interface TaskResponse {
   p30_threshold: number | null;
   baseline_intensity: number | null;
   execution_intensity: number | null;
+  execution_data: 'live' | 'simulated' | null;
   tokens_used: number | null;
   energy_kwh: number | null;
   baseline_emissions: number;
@@ -101,7 +105,8 @@ export const getCarbonStatus = async (region = 'UK') =>
 export const getForecast = async (region = 'UK') =>
   (await api.get<Forecast>('/forecast', { params: { region } })).data;
 
-export const getGridMix = async () => (await api.get<GridMix>('/grid-mix')).data;
+export const getGridMix = async (region = 'UK') =>
+  (await api.get<GridMix>('/grid-mix', { params: { region } })).data;
 
 export const getStats = async () => (await api.get<Stats>('/stats')).data;
 

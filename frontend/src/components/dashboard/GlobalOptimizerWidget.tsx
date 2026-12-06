@@ -13,7 +13,7 @@ const REGION_META: Record<string, { name: string; icon: string; tz: string }> = 
   UK: { name: 'United Kingdom', icon: '🇬🇧', tz: 'Europe/London' },
   IN: { name: 'India (Central)', icon: '🇮🇳', tz: 'Asia/Kolkata' },
   DE: { name: 'Germany', icon: '🇩🇪', tz: 'Europe/Berlin' },
-  US: { name: 'USA (Cal-Grid)', icon: '🇺🇸', tz: 'America/Los_Angeles' },
+  US: { name: 'USA West (California)', icon: '🇺🇸', tz: 'America/Los_Angeles' },
 };
 
 const getIntensityColor = (intensity: number): string => {
