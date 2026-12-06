@@ -27,9 +27,8 @@ def get_llm(model_type: str = "gemini"):
 
     if model_type == "gemini":
         return ChatGoogleGenerativeAI(
-            model="gemini-1.5-flash",
+            model=settings.GEMINI_MODEL,
             google_api_key=settings.GOOGLE_API_KEY,
-            temperature=0
         )
     elif model_type == "openai":
         if not os.getenv("OPENAI_API_KEY"):

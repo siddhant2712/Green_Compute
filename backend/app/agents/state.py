@@ -25,7 +25,7 @@ class AgentState(TypedDict):
     
     # Results
     output: Optional[str]
-    emissions_saved: float
+    tokens_used: int
     
     # Event Logs (Annotated with operator.add to append logs)
     logs: Annotated[List[str], operator.add]

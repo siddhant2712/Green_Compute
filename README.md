@@ -2,85 +2,146 @@
 
 ### **Carbon-Aware AI Orchestration Middleware**
 
-[![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/)
-[![React](https://img.shields.io/badge/React-18.0+-blue.svg)](https://react.dev/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.100+-009688.svg)](https://fastapi.tiangolo.com/)
+[![Python](https://img.shields.io/badge/Python-3.12-blue.svg)](https://www.python.org/)
+[![React](https://img.shields.io/badge/React-19-blue.svg)](https://react.dev/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688.svg)](https://fastapi.tiangolo.com/)
 [![LangGraph](https://img.shields.io/badge/Orchestration-LangGraph-orange.svg)](https://python.langchain.com/docs/langgraph)
 
-**Green-Compute** is an intelligent middleware designed to reduce the carbon footprint of AI workloads. It uses multi-agent orchestration and real-time grid telemetry to ensure that non-urgent AI tasks run only when the electricity grid is at its greenest.
+**Green-Compute** reduces the carbon footprint of AI workloads. Google Gemini triages each task as urgent or
+deferrable; deferrable tasks run only when the electricity grid is in its greenest 30% (or in a greener region),
+and every completed task gets a signed PDF certificate that anyone can verify online.
 
 ![Dashboard Mockup](./assets/dashboard_mockup.png)
 
 ---
 
-## 🚀 Key Features
+## 🚀 What it does
 
-- **🤖 Multi-Agent Triage**: Uses AI agents (LangGraph) to classify tasks as "Urgent" or "Deferrable" based on user prompts.
-- **📈 Adaptive P30 Scheduling**: Automatically schedules execution for windows where carbon intensity is in the lowest 30% of the 48-hour forecast.
-- **🍎 Apple-Pro UI**: A premium, minimalist dashboard with real-time forecast visualization (Recharts) and glassmorphic design.
-- **🔐 Verified ESG Reporting**: Generates signed PDF certificates with QR-code verification to provide audit-friendly proof of carbon savings.
-- **🔄 Internal Background Worker**: A local task-resumption engine that re-evaluates paused tasks every 60 seconds.
+- **🤖 AI triage**: Gemini reads the prompt and decides whether it must run now or can wait, and for how long (1–48h).
+- **📈 P30 scheduling**: a task runs only when grid carbon intensity is at or below the 30th percentile of the
+  next 48 hours (the live National Grid ESO forecast for the UK).
+- **🌐 Region shifting**: deferrable tasks can move to whichever region currently has the lowest carbon + latency score.
+- **⏸️ Pause and resume**: tasks that wait are re-checked every 60 seconds and run as soon as their grid turns
+  green, or at their deadline at the latest.
+- **🔐 Signed certificates**: a PDF with the measured figures, Gemini's reasoning and a QR code. The verification
+  page re-checks an HMAC-SHA256 signature over those figures, so an edited certificate fails.
+- **🛡️ Demo-safe**: input limits, a per-IP rate limit, and a production mode that refuses to start with unsafe settings.
+
+## 📏 What is real and what is estimated
+
+| Figure | Source |
+| :--- | :--- |
+| UK carbon intensity, 48h forecast, P30 threshold, generation mix | **Live** — National Grid ESO Carbon Intensity API |
+| India, Germany, US intensity | **Simulated** time-of-day model, labelled "Sim" throughout the app |
+| AI triage decision and model output | **Live** — Google Gemini |
+| Tokens processed per task | **Measured** — reported by Gemini |
+| Energy per task | **Estimated** — tokens × `ENERGY_WH_PER_1K_TOKENS` (default 0.3 Wh per 1,000 tokens) |
+
+**How savings are calculated** (shown on every certificate):
+
+```
+energy     = tokens / 1000 × 0.3 Wh
+baseline   = energy × UK grid intensity when the task was submitted   ("run it now")
+actual     = energy × grid intensity where and when it actually ran
+saved      = baseline − actual        (0 for urgent tasks)
+```
+
+Per-task figures are small (milligrams of CO₂), because one Gemini call uses little energy. The point is the
+*percentage* reduction, which scales to large batch workloads. Figures are estimates for demonstrating
+carbon-aware scheduling, not audited emissions accounting.
 
 ---
 
-## 🛠️ Tech Stack
+## 🛠️ Tech stack
 
 | Component | Technology |
 | :--- | :--- |
-| **Frontend** | React, Vite, Tailwind CSS (v4), Framer Motion, Recharts, Lucide |
-| **Backend** | FastAPI (Python), SQLModel, Pydantic v2 |
-| **Orchestration** | LangGraph, LangChain, Google Gemini / MockLLM |
-| **Data Source** | UK Carbon Intensity API |
-| **Database** | SQLite (Local) |
-| **Reporting** | FPDF2, QRCodes, HMAC-SHA256 Signatures |
+| **Frontend** | React 19, Vite, Tailwind CSS v4, Framer Motion, Recharts, Lucide |
+| **Backend** | FastAPI, SQLModel, Pydantic v2 |
+| **Orchestration** | LangGraph (triage → scheduler), Google Gemini (`gemini-3.5-flash-lite` by default) |
+| **Data source** | UK Carbon Intensity API (National Grid ESO) |
+| **Database** | SQLite locally, PostgreSQL in production |
+| **Certificates** | fpdf2, qrcode, HMAC-SHA256 |
 
 ---
 
-## 🏁 Quick Start
+## 🏁 Run locally
 
-For a detailed file-by-file breakdown and technical deep-dive, see the [Project Guide](./PROJECT_GUIDE.md).
+You need Python 3.12 and Node.js 22 or newer.
 
-### 🖥️ Local Setup
+**1. Backend** (http://localhost:8000)
 
-1. **Clone the Repo**
-   ```bash
-   git clone https://github.com/siddhant2712/Green_Compute.git
-   cd Green_Compute
-   ```
+```powershell
+cd backend
+python -m venv venv
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+copy .env.example .env      # then put your Gemini key in .env
+.\venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+```
 
-2. **Start Backend**
-   ```bash
-   cd backend
-   python -m venv venv
-   source venv/bin/activate  # .\venv\Scripts\Activate.ps1 on Windows
-   pip install -r requirements.txt
-   uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-   ```
+On macOS/Linux use `venv/bin/python` and `cp`. Without a Gemini key the app still runs, using a built-in mock
+model, and certificates say so.
 
-3. **Start Frontend**
-   ```bash
-   cd frontend
-   npm install
-   npm run dev
-   ```
+**2. Frontend** (http://localhost:3006)
 
-4. **Access**
-   Open http://localhost:3006 to view the dashboard.
+```powershell
+cd frontend
+npm install
+npm run dev -- --port 3006
+```
 
 ---
 
-## 📁 Project Structure
+## ☁️ Deploy to Render
 
-- `backend/`: FastAPI server, LangGraph agents, and SQLite database.
-- `frontend/`: React application with Tailwind styling.
-- `assets/`: Project screenshots and mockups.
-- `PROJECT_GUIDE.md`: Deep-dive technical documentation for developers.
+The repo includes a [`render.yaml`](./render.yaml) Blueprint that creates a Postgres database, the API and the
+static frontend.
+
+1. Push this repo to GitHub.
+2. In Render: **New → Blueprint**, pick the repo.
+3. When asked for values, use the service URLs Render shows (you can fill them in after the first deploy and
+   redeploy):
+   - `GOOGLE_API_KEY`: your Gemini key
+   - `FRONTEND_URL` and `ALLOWED_ORIGINS`: the frontend URL, e.g. `https://green-compute.onrender.com`
+   - `VITE_API_URL`: the API URL, e.g. `https://green-compute-api.onrender.com`
+4. `SECRET_KEY` is generated by Render. Keep it: changing it invalidates every certificate already issued.
+
+Notes for the free plan: the API sleeps after 15 minutes without traffic and takes ~1 minute to wake (the
+dashboard shows "API offline" meanwhile, and paused tasks are picked up again when it wakes). Free Postgres
+databases expire after a time limit, so upgrade the database if certificates must stay verifiable long-term.
+
+Any other host works the same way: run the backend with the variables in
+[`backend/.env.example`](./backend/.env.example) and `ENVIRONMENT=production`, and build the frontend with
+`VITE_API_URL` set.
+
+---
+
+## 🎬 Demo script
+
+1. **Dashboard**: the live UK forecast, its P30 line, and whether the grid is currently green.
+2. **Compute**: submit an *urgent* prompt; it runs immediately and saves 0 g, which is honest.
+3. Submit a *deferrable* prompt with region **Auto**; it runs in the greenest region, or pauses if none is green.
+4. Expand the task: Gemini's triage reasoning, the routing decision, the measurements and the real output.
+5. **Certificate**: open the PDF, scan its QR code with a phone, and see the verification page confirm it.
+6. Change one character of the `sig=` value in the verify link: the page reports it as not verified.
+
+---
+
+## 📁 Project structure
+
+- `backend/app/main.py`: API routes and the background worker.
+- `backend/app/agents/`: the LangGraph decision graph (Gemini triage, then grid-aware scheduling).
+- `backend/app/services/task_runner.py`: runs a task on Gemini and records its measurements and signature.
+- `backend/app/core/`: settings, grid data providers, emissions maths, model selection.
+- `backend/app/utils/`: certificate PDF and HMAC signing.
+- `frontend/src/`: React dashboard (`App.tsx`), API client (`api.ts`), verification page (`pages/`).
+- `PROJECT_GUIDE.md`: long-form technical write-up for presentations.
 
 ---
 
 ## ⚖️ License
 
-Distributed under the MIT License. See `LICENSE` for more information.
+Distributed under the MIT License.
 
 ---
 

@@ -4,7 +4,9 @@ import { motion } from 'framer-motion';
 interface Props {
   isGreen: boolean;
   intensity: number;
+  p30: number;
   region?: string;
+  simulated?: boolean;
 }
 
 const REGION_NAMES: Record<string, string> = {
@@ -14,7 +16,7 @@ const REGION_NAMES: Record<string, string> = {
   US: '🇺🇸 USA (West)',
 };
 
-const StatusOrb: React.FC<Props> = ({ isGreen, intensity, region = 'UK' }) => {
+const StatusOrb: React.FC<Props> = ({ isGreen, intensity, p30, region = 'UK', simulated = false }) => {
   return (
     <div className="glass p-8 rounded-[32px] h-full flex flex-col items-center justify-between relative overflow-hidden group">
       <div className="w-full">
@@ -23,6 +25,7 @@ const StatusOrb: React.FC<Props> = ({ isGreen, intensity, region = 'UK' }) => {
         </h3>
         <p className="text-[10px] font-bold tracking-widest text-slate-500 uppercase">
           {REGION_NAMES[region] ?? region}
+          <span className={simulated ? 'text-amber-400/80' : 'text-green-500/80'}> · {simulated ? 'simulated' : 'live'}</span>
         </p>
       </div>
 
@@ -49,11 +52,14 @@ const StatusOrb: React.FC<Props> = ({ isGreen, intensity, region = 'UK' }) => {
 
       <div className="text-center">
         <h4 className="text-sm font-bold tracking-tight text-white uppercase mb-1">
-          {isGreen ? "Optimal // Low" : "Sub-Optimal // High"}
+          {isGreen ? "Below green threshold" : "Above green threshold"}
         </h4>
         <p className="text-slate-400 text-xs font-medium uppercase tracking-widest mb-4">Carbon Intensity</p>
         <p className="text-2xl font-bold tracking-tight text-white mb-2">
-          {intensity} <span className="text-[10px] font-medium text-slate-500">gCO₂/kWh</span>
+          {Math.round(intensity)} <span className="text-[10px] font-medium text-slate-500">gCO₂/kWh</span>
+        </p>
+        <p className="text-[10px] text-slate-500 font-medium">
+          P30 threshold {Math.round(p30)} · deferrable tasks {isGreen ? 'run now' : 'wait'}
         </p>
       </div>
 

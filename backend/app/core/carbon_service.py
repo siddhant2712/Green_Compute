@@ -24,6 +24,9 @@ class BaseCarbonProvider(abc.ABC):
         pass
 
 class UKCarbonProvider(BaseCarbonProvider):
+    """Live data from the GB National Grid ESO Carbon Intensity API."""
+    simulated = False
+    source = "National Grid ESO Carbon Intensity API (live)"
     BASE_URL = "https://api.carbonintensity.org.uk"
     FALLBACK_INTENSITY = 150.0
     FALLBACK_P30 = 120.0
@@ -48,7 +51,9 @@ class UKCarbonProvider(BaseCarbonProvider):
     async def get_forecast(self, hours: int = 48) -> List[CarbonIntensityData]:
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
-                response = await client.get(f"{self.BASE_URL}/intensity/1/48")
+                start = datetime.utcnow().strftime("%Y-%m-%dT%H:%MZ")
+                response = await client.get(f"{self.BASE_URL}/intensity/{start}/fw48h")
+                response.raise_for_status()
                 data = response.json()
                 forecast_data = []
                 if "data" in data:
@@ -80,11 +85,22 @@ class UKCarbonProvider(BaseCarbonProvider):
         self._cache_expiry = datetime.utcnow() + timedelta(minutes=30)
         return p30
 
+    async def get_generation_mix(self) -> List[Dict[str, Any]]:
+        """Current GB fuel mix, e.g. [{"fuel": "wind", "perc": 41.2}, ...]."""
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            response = await client.get(f"{self.BASE_URL}/generation")
+            response.raise_for_status()
+            return response.json()["data"]["generationmix"]
+
+
 class SimulatedRegionalProvider(BaseCarbonProvider):
     """
     Simulates regional intensity using a sine wave based on time-of-day.
     Base Intensity + Variation * sin(2*pi * (hour + offset) / 24)
     """
+    simulated = True
+    source = "Simulated (time-of-day model, not live data)"
+
     def __init__(self, name: str, base: float, variation: float, hour_offset: int):
         self.name = name
         self.base = base
@@ -129,6 +145,9 @@ class GlobalCarbonRegistry:
             "US": 60
         }
 
+    def region_info(self) -> Dict[str, Dict[str, Any]]:
+        return {r: {"simulated": p.simulated, "source": p.source} for r, p in self.providers.items()}
+
     async def get_all_intensities(self) -> Dict[str, float]:
         res = {}
         for region, provider in self.providers.items():
@@ -149,7 +168,8 @@ class GlobalCarbonRegistry:
             "best_region": best_region,
             "intensities": intensities,
             "scores": scores,
-            "is_uk_best": best_region == "UK"
+            "is_uk_best": best_region == "UK",
+            "regions": self.region_info(),
         }
 
 class CarbonService:

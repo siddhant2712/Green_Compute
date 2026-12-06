@@ -1,249 +1,314 @@
-import uuid
-from fastapi import FastAPI, Depends, HTTPException, Query, Response
-from fastapi.middleware.cors import CORSMiddleware
-from sqlmodel import Session, select
-from app.db.service import get_session, DBService, engine
-from app.db.models import Task, TaskStatus, PriorityLevel
-from app.schemas.task import TaskCreate, TaskResponse, CarbonStatus
-from app.core.carbon_service import CarbonService, GlobalCarbonRegistry
-from app.agents.graph import app_graph
-from app.utils.security import verify_signature, generate_signature
-from app.utils.reporting import generate_certificate
-from app.core.config import settings
-from datetime import datetime
 import asyncio
-from sqlmodel import SQLModel
+import json
+import time
+import uuid
+from collections import defaultdict, deque
+from datetime import datetime, timedelta
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from sqlmodel import Session, func, select
+
+from app.agents.graph import app_graph
+from app.core.config import check_production_settings, settings
+from app.core.registry import registry
+from app.db.models import PriorityLevel, Task, TaskStatus
+from app.db.service import DBService, get_session, init_db, requeue_orphaned_tasks
+from app.schemas.task import TaskCreate, TaskResponse
+from app.services.task_runner import execute_task, resume_ready_tasks
+from app.utils.reporting import generate_certificate, verify_url
+from app.utils.security import verify_certificate
 
 app = FastAPI(title="Green-Compute API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
+    allow_origins=settings.allowed_origins,
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
-from app.core.registry import registry
-carbon_service = CarbonService(registry)
 
-async def internal_worker_loop(registry: GlobalCarbonRegistry):
-    """Simple background loop that replaces Arq/Redis for local development."""
+# ---------- background worker ----------
+
+async def internal_worker_loop():
+    """Every WORKER_INTERVAL_SECONDS, run paused tasks whose grid is green or whose deadline passed."""
     while True:
         try:
-            print("Internal Worker: Checking and resuming tasks globally...")
-            # Fetch all intensities
-            intensities = await registry.get_all_intensities()
-            
-            with Session(engine) as session:
-                db = DBService(session)
-                statement = select(Task).where(Task.status == TaskStatus.PAUSED)
-                paused_tasks = session.exec(statement).all()
-                
-                for task in paused_tasks:
-                    # Check the region this task was assigned to
-                    region = task.assigned_region or "UK"
-                    provider = registry.providers.get(region)
-                    p30 = await provider.get_p30_threshold()
-                    current_intensity = intensities.get(region, 200.0)
-                    
-                    is_overdue = datetime.utcnow() >= task.deadline
-                    is_green = current_intensity <= p30
-                    
-                    if is_green or is_overdue:
-                        task.status = TaskStatus.RUNNING
-                        session.add(task)
-                        session.commit()
-                        
-                        config = {"configurable": {"thread_id": task.request_id}}
-                        await app_graph.ainvoke(None, config=config)
-                        db.log_event(task.id, "RESUMED", current_intensity, region=region, message=f"Resumed globally at region: {region}")
-            
-            await asyncio.sleep(60) # Chick every 1 minute
+            resumed = await resume_ready_tasks()
+            if resumed:
+                print(f"Worker: ran {resumed} paused task(s)")
         except Exception as e:
-            print(f"Worker Error: {e}")
-            await asyncio.sleep(10)
+            print(f"Worker error: {e}")
+        await asyncio.sleep(settings.WORKER_INTERVAL_SECONDS)
+
 
 @app.on_event("startup")
 async def on_startup():
-    # Initialize DB tables
-    SQLModel.metadata.create_all(engine)
-    
-    # Start internal worker if enabled
+    check_production_settings(settings)
+    init_db()
+    requeue_orphaned_tasks()
     if settings.INTERNAL_WORKER:
-        from app.core.registry import registry
-        asyncio.create_task(internal_worker_loop(registry))
+        asyncio.create_task(internal_worker_loop())
+
+
+# ---------- helpers ----------
+
+_recent_submissions: dict[str, deque] = defaultdict(deque)
+
+
+def rate_limit(request: Request) -> None:
+    """In-memory per-IP limit on task submissions, to protect the Gemini quota on a public demo."""
+    limit = settings.RATE_LIMIT_PER_HOUR
+    if limit <= 0:
+        return
+    forwarded = request.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",")[0].strip() or (request.client.host if request.client else "unknown")
+    now = time.time()
+    window = _recent_submissions[ip]
+    while window and now - window[0] > 3600:
+        window.popleft()
+    if len(window) >= limit:
+        raise HTTPException(status_code=429, detail=f"Rate limit reached: {limit} tasks per hour. Try again later.")
+    window.append(now)
+
+
+def task_name(task: Task) -> str:
+    try:
+        data = json.loads(task.input_data)
+        return data.get("name") or data.get("prompt", "AI workload")[:60]
+    except Exception:
+        return "AI workload"
+
+
+def to_response(task: Task) -> dict:
+    result = json.loads(task.result) if task.result else {}
+    completed = task.status == TaskStatus.COMPLETED
+    return {
+        "request_id": task.request_id,
+        "status": task.status.value,
+        "priority": task.priority.value,
+        "name": task_name(task),
+        "input_data": task.input_data,
+        "output": result.get("output"),
+        "error": result.get("error"),
+        "triage_reasoning": task.triage_reasoning,
+        "assigned_region": task.assigned_region,
+        "routing_logic": task.routing_logic,
+        "p30_threshold": task.p30_threshold,
+        "baseline_intensity": task.baseline_intensity,
+        "execution_intensity": task.execution_intensity,
+        "tokens_used": task.tokens_used,
+        "energy_kwh": task.energy_kwh,
+        "baseline_emissions": task.baseline_emissions,
+        "actual_emissions": task.actual_emissions,
+        "emissions_saved": task.carbon_saved,
+        "model_name": task.model_name,
+        "created_at": task.created_at,
+        "completed_at": task.completed_at,
+        "deadline": task.deadline,
+        "verify_url": verify_url(task.request_id, task.signature) if completed and task.signature and task.tokens_used is not None else None,
+    }
+
+
+def check_region(region: str) -> str:
+    if region not in registry.providers:
+        raise HTTPException(status_code=400, detail=f"Invalid region '{region}'. Must be one of: {list(registry.providers)}")
+    return region
+
+
+# ---------- grid data ----------
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
 
 @app.get("/carbon")
 async def get_carbon_status(region: str = Query(default="UK", description="Region code: UK | IN | DE | US")):
-    from app.core.registry import registry
-
-    # Validate region
-    valid_regions = list(registry.providers.keys())
-    if region not in valid_regions:
-        raise HTTPException(status_code=400, detail=f"Invalid region '{region}'. Must be one of: {valid_regions}")
-
+    check_region(region)
     optimization = await registry.get_best_region()
     current = optimization["intensities"][region]
     p30 = await registry.providers[region].get_p30_threshold()
-
     return {
         "current": current,
         "p30_threshold": p30,
         "is_green": current <= p30,
         "region": region,
+        "simulated": registry.providers[region].simulated,
+        "source": registry.providers[region].source,
         "global_optimization": optimization,
-        "forecast_summary": f"Optimal Global Region: {optimization['best_region']} | Viewing: {region}"
+        "forecast_summary": f"Optimal Global Region: {optimization['best_region']} | Viewing: {region}",
     }
 
-import json
 
-@app.post("/tasks", response_model=TaskResponse)
+@app.get("/forecast")
+async def get_forecast(region: str = Query(default="UK")):
+    """Next 48 hours of carbon intensity for the region, with its P30 green threshold."""
+    check_region(region)
+    provider = registry.providers[region]
+    forecast = await provider.get_forecast()
+    return {
+        "region": region,
+        "simulated": provider.simulated,
+        "source": provider.source,
+        "p30_threshold": await provider.get_p30_threshold(),
+        "points": [{"time": f.timestamp.isoformat() + "Z", "intensity": f.intensity} for f in forecast],
+    }
+
+
+@app.get("/grid-mix")
+async def get_grid_mix():
+    """Live GB generation mix (only the UK has a real data source)."""
+    try:
+        mix = await registry.providers["UK"].get_generation_mix()
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"UK generation data unavailable: {e}")
+    low_carbon = {"wind", "solar", "hydro", "nuclear", "biomass"}
+    return {
+        "region": "UK",
+        "source": registry.providers["UK"].source,
+        "mix": mix,
+        "low_carbon_percent": round(sum(m["perc"] for m in mix if m["fuel"] in low_carbon), 1),
+    }
+
+
+@app.get("/stats")
+async def get_stats(session: Session = Depends(get_session)):
+    """Totals across all completed tasks, computed from stored measurements."""
+    # Tasks finished before measurements were recorded (tokens_used is NULL) carry placeholder figures
+    completed = session.exec(select(Task).where(Task.status == TaskStatus.COMPLETED, Task.tokens_used.is_not(None))).all()
+    counts = dict(session.exec(select(Task.status, func.count()).group_by(Task.status)).all())
+    baseline = sum(t.baseline_emissions for t in completed)
+    actual = sum(t.actual_emissions for t in completed)
+    return {
+        "completed": len(completed),
+        "paused": counts.get(TaskStatus.PAUSED, 0),
+        "failed": counts.get(TaskStatus.FAILED, 0),
+        "deferred_completed": sum(1 for t in completed if t.priority == PriorityLevel.DEFERRABLE),
+        "total_tokens": sum(t.tokens_used or 0 for t in completed),
+        "total_energy_kwh": sum(t.energy_kwh or 0 for t in completed),
+        "baseline_emissions_g": baseline,
+        "actual_emissions_g": actual,
+        "saved_g": baseline - actual,
+        "reduction_percent": round((baseline - actual) / baseline * 100, 1) if baseline else 0.0,
+    }
+
+
+# ---------- tasks ----------
+
+@app.post("/tasks", response_model=TaskResponse, dependencies=[Depends(rate_limit)])
 async def submit_task(request: TaskCreate, session: Session = Depends(get_session)):
     db = DBService(session)
     request_id = str(uuid.uuid4())
-    
-    # Get initial metrics (UK as default baseline)
-    uk_provider = carbon_service.registry.providers["UK"]
-    current_intensity = await uk_provider.get_current_intensity()
-    p30 = await uk_provider.get_p30_threshold()
-    
-    # Create Task 
-    # SQLite requires dict payload to be dumped to a string since JSON schema column type is being mocked
-    task_payload_str = json.dumps(request.payload) if isinstance(request.payload, dict) else str(request.payload)
+
+    # Baseline = running it right now on the UK grid
+    uk = registry.providers["UK"]
+    baseline_intensity = await uk.get_current_intensity()
 
     task = Task(
         request_id=request_id,
         priority=request.priority,
-        input_data=task_payload_str,
+        input_data=json.dumps(request.payload),
         status=TaskStatus.QUEUED,
-        p30_threshold=p30,
-        baseline_emissions=15.0, # Simulated baseline
-        signature=generate_signature(request_id)
+        baseline_intensity=baseline_intensity,
     )
     db.create_task(task)
-    db.log_event(task.id, "SUBMITTED", current_intensity, message="Task queued for processing")
-    
-    # Launch LangGraph Workflow
-    config = {"configurable": {"thread_id": request_id}}
-    state_input = {
+    db.log_event(task.id, "SUBMITTED", baseline_intensity, message="Task queued for triage")
+
+    # Decide: Gemini triage, then grid-aware scheduling
+    decision = await app_graph.ainvoke({
         "task_id": task.id,
         "request_id": request_id,
         "priority": request.priority,
         "input_data": request.payload,
         "is_urgent": request.priority == "urgent",
-        "logs": []
-    }
-    
-    # Execute graph (this might pause at scheduler or shift region)
-    final_state = await app_graph.ainvoke(state_input, config=config)
-    
-    # Update task based on final state
-    updated_task = db.get_task(request_id)
-    updated_task.assigned_region = final_state.get("assigned_region", "UK")
-    updated_task.routing_logic = final_state.get("routing_logic")
-    updated_task.regional_intensities_snapshot = json.dumps(final_state.get("regional_intensities", {}))
+        "logs": [],
+    })
 
-    if final_state.get("is_paused"):
-        updated_task.status = TaskStatus.PAUSED
-    elif final_state.get("output"):
-        updated_task.status = TaskStatus.COMPLETED
-        updated_task.result = json.dumps({"output": final_state["output"]})
-        updated_task.completed_at = datetime.utcnow()
-        updated_task.execution_region = updated_task.assigned_region
-        updated_task.carbon_saved = final_state.get("emissions_saved", 0)
-        updated_task.actual_emissions = updated_task.baseline_emissions - updated_task.carbon_saved
-    
-    session.add(updated_task)
+    task.priority = PriorityLevel.URGENT if decision.get("is_urgent") else PriorityLevel.DEFERRABLE
+    task.triage_reasoning = decision.get("decision_reasoning")
+    task.assigned_region = decision.get("assigned_region", "UK")
+    task.routing_logic = decision.get("routing_logic")
+    task.p30_threshold = decision.get("p30_threshold") or await registry.providers[task.assigned_region].get_p30_threshold()
+    task.regional_intensities_snapshot = json.dumps(await registry.get_all_intensities())
+    if task.priority == PriorityLevel.DEFERRABLE:
+        task.deadline = task.created_at + timedelta(hours=decision.get("max_delay_hours", 24))
+    session.add(task)
     session.commit()
-    session.refresh(updated_task)
-    
-    # Manually build the response to map ORM field names to the API schema
-    return {
-        "request_id": updated_task.request_id,
-        "status": updated_task.status.value,
-        "priority": updated_task.priority.value,
-        "current_intensity": current_intensity,
-        "p30_threshold": updated_task.p30_threshold,
-        "assigned_region": updated_task.assigned_region,
-        "input_data": updated_task.input_data,
-        "emissions_saved": updated_task.carbon_saved,
-        "created_at": updated_task.created_at,
-    }
+
+    if decision.get("is_paused"):
+        task.status = TaskStatus.PAUSED
+        session.add(task)
+        session.commit()
+        db.log_event(task.id, "PAUSED", decision.get("current_intensity", 0.0), region=task.assigned_region,
+                     message=f"Waiting for a greener grid (deadline {task.deadline:%Y-%m-%d %H:%M} UTC)")
+    else:
+        await execute_task(session, task)
+
+    session.refresh(task)
+    return to_response(task)
+
 
 @app.get("/tasks/{request_id}", response_model=TaskResponse)
 async def get_task_status(request_id: str, session: Session = Depends(get_session)):
-    db = DBService(session)
-    task = db.get_task(request_id)
+    task = DBService(session).get_task(request_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
-    return {
-        "request_id": task.request_id,
-        "status": task.status.value,
-        "priority": task.priority.value,
-        "current_intensity": None,
-        "p30_threshold": task.p30_threshold,
-        "input_data": task.input_data,
-        "emissions_saved": task.carbon_saved,
-        "created_at": task.created_at,
-    }
+    return to_response(task)
+
 
 @app.get("/tasks", response_model=list[TaskResponse])
 async def list_tasks(session: Session = Depends(get_session)):
-    """Returns all tasks ordered by most recently created, for frontend state restore on reload."""
-    statement = select(Task).order_by(Task.created_at.desc())
-    tasks = session.exec(statement).all()
-    return [
-        {
-            "request_id": t.request_id,
-            "status": t.status.value,
-            "priority": t.priority.value,
-            "current_intensity": None,
-            "p30_threshold": t.p30_threshold,
-            "input_data": t.input_data,
-            "emissions_saved": t.carbon_saved,
-            "created_at": t.created_at,
-        }
-        for t in tasks
-    ]
+    """All tasks, newest first, so the frontend can restore its state on reload."""
+    tasks = session.exec(select(Task).order_by(Task.created_at.desc()).limit(200)).all()
+    return [to_response(t) for t in tasks]
 
+
+# ---------- certificates ----------
 
 @app.get("/verify/{request_id}")
 async def verify_task(request_id: str, sig: str, session: Session = Depends(get_session)):
-    if not verify_signature(request_id, sig):
-        raise HTTPException(status_code=403, detail="Invalid signature")
-    
-    db = DBService(session)
-    task = db.get_task(request_id)
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-        
+    task = DBService(session).get_task(request_id)
+    if not task or task.status != TaskStatus.COMPLETED:
+        raise HTTPException(status_code=404, detail="No completed task with this ID")
+    if not verify_certificate(task, sig):
+        raise HTTPException(status_code=403, detail="Invalid signature: this certificate was not issued by this server or its figures were altered")
+
+    provider = registry.providers.get(task.execution_region or "UK")
     return {
         "status": "Verified",
         "task_id": task.request_id,
-        "carbon_saved": f"{task.carbon_saved} g",
+        "name": task_name(task),
+        "priority": task.priority.value,
+        "model": task.model_name,
+        "submitted_at": task.created_at,
         "executed_at": task.completed_at,
-        "authenticity": "High (Signed by Green-Compute Core)"
+        "execution_region": task.execution_region,
+        "region_data_source": provider.source if provider else None,
+        "baseline_intensity": task.baseline_intensity,
+        "execution_intensity": task.execution_intensity,
+        "p30_threshold": task.p30_threshold,
+        "tokens_used": task.tokens_used,
+        "energy_kwh": task.energy_kwh,
+        "baseline_emissions_g": task.baseline_emissions,
+        "actual_emissions_g": task.actual_emissions,
+        "carbon_saved_g": task.carbon_saved,
+        "triage_reasoning": task.triage_reasoning,
+        "routing_logic": task.routing_logic,
+        "signature": task.signature,
     }
+
 
 @app.get("/certificate/{request_id}")
 async def get_pdf_certificate(request_id: str, session: Session = Depends(get_session)):
-    db = DBService(session)
-    task = db.get_task(request_id)
-    if not task or task.status != TaskStatus.COMPLETED:
+    task = DBService(session).get_task(request_id)
+    if not task or task.status != TaskStatus.COMPLETED or not task.signature:
         raise HTTPException(status_code=400, detail="Certificate only available for completed tasks")
-    
-    task_data = {
-        "request_id": task.request_id,
-        "status": task.status.value,
-        "priority": task.priority.value,
-        "intensity_at_execution": task.p30_threshold,   # best proxy available
-        "baseline_emissions": task.baseline_emissions,
-        "actual_emissions": task.actual_emissions,
-        "carbon_saved": task.carbon_saved,
-        "signature": task.signature,
-    }
-    
-    pdf_content = generate_certificate(task_data)
-    return Response(content=pdf_content, media_type="application/pdf", headers={
-        "Content-Disposition": f"attachment; filename=ESG_Certificate_{request_id}.pdf"
+    if task.tokens_used is None or task.baseline_intensity is None:
+        raise HTTPException(status_code=400, detail="This task finished before real measurements were recorded; submit it again for a certificate")
+    provider = registry.providers.get(task.execution_region or "UK", registry.providers["UK"])
+    pdf = generate_certificate(task, task_name(task), "simulated data" if provider.simulated else "live data")
+    return Response(content=pdf, media_type="application/pdf", headers={
+        "Content-Disposition": f'inline; filename="Green-Compute_Certificate_{request_id[:8]}.pdf"'
     })

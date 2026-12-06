@@ -13,7 +13,8 @@ carbon_service = CarbonService(registry)
 async def triage_node(state: AgentState) -> Dict[str, Any]:
     """Classifies task as Urgent or Deferrable and sets deadline."""
     llm = get_llm()
-    input_text = str(state["input_data"])
+    payload = state["input_data"] if isinstance(state["input_data"], dict) else {}
+    input_text = payload.get("prompt") or str(state["input_data"])
     
     prompt = f"""
     Analyze the following AI task and determine its priority:
@@ -35,18 +36,26 @@ async def triage_node(state: AgentState) -> Dict[str, Any]:
     """
     
     response = await llm.ainvoke([HumanMessage(content=prompt)])
-    # Parse json safely
     try:
-        data = json.loads(response.content.strip("```json").strip("```"))
-    except:
-        data = {"is_urgent": False, "can_defer": True, "max_delay_hours": 12, "reasoning": "Fallback class"}
+        data = json.loads(response.text.strip().strip("`").removeprefix("json"))
+        reasoning = str(data["reasoning"])
+        llm_urgent = bool(data["is_urgent"])
+        max_delay = int(data.get("max_delay_hours") or 12)
+    except Exception as e:
+        print(f"Triage: could not parse model reply ({e}); defaulting to deferrable")
+        llm_urgent, max_delay = False, 12
+        reasoning = "The model's reply could not be read, so the task was treated as deferrable by default."
+
+    # A user who marks a task urgent always gets it run now; the model can also escalate.
+    is_urgent = bool(state.get("is_urgent")) or llm_urgent
+    max_delay = min(max(max_delay, 1), 48)
 
     return {
-        "is_urgent": data["is_urgent"],
-        "can_defer": data["can_defer"],
-        "max_delay_hours": data["max_delay_hours"],
-        "decision_reasoning": data["reasoning"],
-        "logs": [f"Triage complete: Priority={ 'URGENT' if data['is_urgent'] else 'DEFERRABLE' }"]
+        "is_urgent": is_urgent,
+        "can_defer": not is_urgent,
+        "max_delay_hours": max_delay,
+        "decision_reasoning": reasoning,
+        "logs": [f"Triage complete: Priority={'URGENT' if is_urgent else 'DEFERRABLE'}"]
     }
 
 async def scheduler_node(state: AgentState) -> Dict[str, Any]:
@@ -104,27 +113,20 @@ async def scheduler_node(state: AgentState) -> Dict[str, Any]:
     }
 
 async def execution_node(state: AgentState) -> Dict[str, Any]:
-    """Runs the AI workload and tracks emissions."""
-    if state["is_paused"]:
-        return {} # Should not be hit if graph logic is correct
-
-    # Simulate AI workload
-    # In a real scenario, this would call another LLM or processing function
+    """Runs the AI workload on the model and reports the real token usage."""
     llm = get_llm()
-    input_text = state["input_data"].get("prompt", "Hello")
-    
-    # Wrap in CodeCarbon (Simulation mode)
-    # For now we'll just mock the emissions value
-    response = await llm.ainvoke([HumanMessage(content=input_text)])
-    
-    return {
-        "output": response.content,
-        "logs": ["Workload executed successfully."],
-        "emissions_saved": 5.2 # Mocked gCO2 saved vs baseline
-    }
+    payload = state["input_data"] if isinstance(state["input_data"], dict) else {}
+    input_text = payload.get("prompt", "Hello")
 
-async def monitor_node(state: AgentState) -> Dict[str, Any]:
-    """Finalizes logs and results."""
+    response = await llm.ainvoke([HumanMessage(content=input_text)])
+    usage = getattr(response, "usage_metadata", None) or {}
+    tokens = int(usage.get("total_tokens") or 0)
+    if not tokens:
+        # MockLLM and some providers report no usage; estimate ~4 characters per token
+        tokens = max(1, (len(input_text) + len(response.text)) // 4)
+
     return {
-        "logs": ["Task finalized and scheduled for reporting."]
+        "output": response.text,
+        "tokens_used": tokens,
+        "logs": ["Workload executed successfully."],
     }

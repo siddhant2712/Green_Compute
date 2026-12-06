@@ -1,135 +1,140 @@
-import React, { useState, useEffect } from 'react';
-import { Shield, CloudRain, Bell, Settings as SettingsIcon } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Shield, ShieldAlert, CloudRain } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import DashboardView from './components/dashboard/DashboardView';
 import ComputeView from './components/tabs/ComputeView';
-import PlaceholderView from './components/tabs/PlaceholderView';
 import ReportsView from './components/tabs/ReportsView';
-import { getCarbonStatus, getTasks } from './api';
-import type { CarbonStatus, TaskResponse } from './api';
+import { getCarbonStatus, getStats, getTasks } from './api';
+import type { CarbonStatus, Stats, TaskResponse } from './api';
 
 const tabs = [
   { id: 'dashboard', label: 'Dashboard' },
-  { id: 'schedule', label: 'Schedule' },
   { id: 'compute', label: 'Compute' },
   { id: 'reports', label: 'Reports' },
-  { id: 'settings', label: 'Settings' }
 ];
 
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [carbonStatus, setCarbonStatus] = useState<CarbonStatus | null>(null);
   const [tasks, setTasks] = useState<TaskResponse[]>([]);
+  const [stats, setStats] = useState<Stats | null>(null);
   const [selectedRegion, setSelectedRegion] = useState('UK');
+  const [apiOnline, setApiOnline] = useState<boolean | null>(null);
 
-  const fetchStatus = async (region?: string) => {
+  const fetchStatus = useCallback(async (region: string) => {
     try {
-      const status = await getCarbonStatus(region ?? selectedRegion);
-      setCarbonStatus(status);
+      setCarbonStatus(await getCarbonStatus(region));
+      setApiOnline(true);
     } catch (err) {
-      console.error("Failed to fetch carbon status", err);
+      console.error('Failed to fetch carbon status', err);
+      setApiOnline(false);
     }
-  };
+  }, []);
 
-  const loadTasks = async () => {
+  const loadTasks = useCallback(async () => {
     try {
-      const existing = await getTasks();
-      setTasks(existing);
+      const [list, totals] = await Promise.all([getTasks(), getStats()]);
+      setTasks(list);
+      setStats(totals);
     } catch (err) {
-      console.error("Failed to load tasks", err);
+      console.error('Failed to load tasks', err);
     }
-  };
+  }, []);
+
+  // Poll faster while something is waiting on the grid, so resumed tasks show up promptly
+  const waiting = tasks.some(t => t.status === 'paused' || t.status === 'running');
 
   useEffect(() => {
-    fetchStatus();
-    loadTasks();
-    const interval = setInterval(() => {
-      fetchStatus();
+    const refresh = () => {
+      fetchStatus(selectedRegion);
       loadTasks();
-    }, 30000);
-    return () => clearInterval(interval);
-  }, [selectedRegion]);
+    };
+    const first = setTimeout(refresh, 0);
+    const interval = setInterval(refresh, waiting ? 15000 : 30000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(interval);
+    };
+  }, [selectedRegion, fetchStatus, loadTasks, waiting]);
 
   const handleTaskSubmitted = (task: TaskResponse) => {
-    setTasks([task, ...tasks]);
+    setTasks(prev => [task, ...prev]);
+    getStats().then(setStats).catch(() => {});
   };
 
   const renderActiveView = () => {
     switch (activeTab) {
-      case 'dashboard':
-        return <DashboardView status={carbonStatus} tasks={tasks} selectedRegion={selectedRegion} onRegionChange={(r) => { setSelectedRegion(r); fetchStatus(r); }} />;
       case 'compute':
         return <ComputeView tasks={tasks} onTaskSubmitted={handleTaskSubmitted} />;
       case 'reports':
-        return <ReportsView tasks={tasks} />;
-      case 'schedule':
-        return <PlaceholderView title="Carbon Scheduler" description="Plan your AI workloads for the week's cleanest windows." icon="clock" />;
-      case 'settings':
-        return <PlaceholderView title="Compute Engine Settings" description="Configure API endpoints, regional nodes, and carbon thresholds." icon="settings" />;
+        return <ReportsView tasks={tasks} stats={stats} />;
       default:
-        return <DashboardView status={carbonStatus} tasks={tasks} selectedRegion={selectedRegion} onRegionChange={(r) => { setSelectedRegion(r); fetchStatus(r); }} />;
+        return (
+          <DashboardView
+            status={carbonStatus}
+            tasks={tasks}
+            stats={stats}
+            apiOnline={apiOnline}
+            selectedRegion={selectedRegion}
+            onRegionChange={setSelectedRegion}
+          />
+        );
     }
   };
 
   return (
     <div className="min-h-screen bg-black text-[#f5f5f7] selection:bg-green-500/30 font-sans">
-      {/* Dynamic Background */}
       <div className="fixed top-0 left-0 w-full h-full overflow-hidden pointer-events-none -z-10 bg-black">
         <div className="absolute top-[-10%] left-[10%] w-[50%] h-[50%] bg-[#22c55e]/5 blur-[120px] rounded-full animate-glow"></div>
         <div className="absolute bottom-[-5%] right-[-5%] w-[30%] h-[30%] bg-blue-500/5 blur-[100px] rounded-full"></div>
       </div>
 
-      {/* High-Fidelity Pro Header */}
       <header className="fixed top-0 w-full bg-black/40 backdrop-blur-3xl border-b border-white/5 z-50 transition-all duration-500">
-        <div className="max-w-[1400px] mx-auto px-6 h-16 flex items-center justify-between">
-          <div className="flex items-center gap-12">
+        <div className="max-w-[1400px] mx-auto px-4 md:px-6 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3 md:gap-12">
             <div className="flex items-center gap-2 group cursor-default">
               <div className="bg-green-500 p-1 rounded-sm">
                 <CloudRain size={16} className="text-black" />
               </div>
-              <h1 className="font-bold tracking-tight text-sm text-white uppercase flex items-center gap-1">
+              <h1 className="hidden sm:flex font-bold tracking-tight text-sm text-white uppercase items-center gap-1">
                 <span className="text-green-500">GREEN</span>
                 <span className="opacity-60">-COMPUTE</span>
               </h1>
             </div>
-            
-            <nav className="hidden md:flex items-center">
+
+            <nav className="flex items-center">
               {tabs.map((tab) => (
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`px-5 h-16 text-[11px] font-semibold tracking-widest uppercase transition-all relative group ${activeTab === tab.id ? 'text-white' : 'text-slate-500 hover:text-slate-200'}`}
+                  className={`px-2.5 md:px-5 h-16 text-[10px] md:text-[11px] font-semibold tracking-widest uppercase transition-all relative group ${activeTab === tab.id ? 'text-white' : 'text-slate-500 hover:text-slate-200'}`}
                 >
                   {tab.label}
                   {activeTab === tab.id && (
-                    <motion.div 
-                      layoutId="activeTab" 
-                      className="absolute bottom-0 left-0 right-0 h-[2px] bg-green-500" 
-                    />
+                    <motion.div layoutId="activeTab" className="absolute bottom-0 left-0 right-0 h-[2px] bg-green-500" />
                   )}
-                  {activeTab === tab.id && (
-                    <div className="absolute inset-0 bg-white/[0.03] -z-10" />
-                  )}
+                  {activeTab === tab.id && <div className="absolute inset-0 bg-white/[0.03] -z-10" />}
                 </button>
               ))}
             </nav>
           </div>
 
-          <div className="flex items-center gap-6">
-            <div className="flex items-center gap-6 text-slate-400">
-              <button className="hover:text-white transition-colors"><Bell size={18} /></button>
-              <button className="hover:text-white transition-colors"><SettingsIcon size={18} /></button>
-            </div>
-            <div className="h-6 w-px bg-white/10"></div>
-            <div className="flex items-center gap-3 px-4 py-1.5 rounded-full border border-white/5 bg-white/[0.02] hover:bg-white/[0.05] transition-all cursor-default group">
-              <Shield size={14} className="text-green-500 group-hover:scale-110 transition-transform" />
-              <span className="text-[10px] font-bold font-mono tracking-tighter text-slate-300">SYSTEM READY</span>
-            </div>
+          <div
+            className="hidden sm:flex items-center gap-3 px-4 py-1.5 rounded-full border border-white/5 bg-white/[0.02] cursor-default"
+            title={apiOnline === false ? 'The backend API is not reachable' : 'Connected to the Green-Compute API'}
+          >
+            {apiOnline === false ? (
+              <ShieldAlert size={14} className="text-red-500" />
+            ) : (
+              <Shield size={14} className="text-green-500" />
+            )}
+            <span className="text-[10px] font-bold font-mono tracking-tighter text-slate-300">
+              {apiOnline === null ? 'CONNECTING' : apiOnline ? 'API ONLINE' : 'API OFFLINE'}
+            </span>
           </div>
         </div>
       </header>
 
-      {/* Main Content Area */}
       <main className="max-w-[1400px] mx-auto px-6 pt-24 pb-12">
         <AnimatePresence mode="wait">
           <motion.div
@@ -145,13 +150,11 @@ const App: React.FC = () => {
       </main>
 
       <footer className="border-t border-white/5 py-8 mt-auto">
-        <div className="max-w-[1400px] mx-auto px-6 flex justify-between items-center text-[10px] text-slate-600 font-bold uppercase tracking-[0.2em]">
-          <span>© 2026 GREEN-COMPUTE INFRASTRUCTURE</span>
-          <div className="flex gap-8">
-            <span className="hover:text-slate-400 cursor-pointer transition-colors">Documentation</span>
-            <span className="hover:text-slate-400 cursor-pointer transition-colors">Node Status</span>
-            <span className="text-green-500/60 transition-colors">Verified ESG Pipeline</span>
-          </div>
+        <div className="max-w-[1400px] mx-auto px-6 flex flex-col md:flex-row gap-3 justify-between md:items-center text-[10px] text-slate-600 font-bold uppercase tracking-[0.2em]">
+          <span>© 2026 Green-Compute</span>
+          <span className="normal-case tracking-normal font-medium text-slate-500">
+            UK grid data: National Grid ESO Carbon Intensity API (live). India, Germany and US: simulated.
+          </span>
         </div>
       </footer>
     </div>

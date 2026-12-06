@@ -20,8 +20,8 @@ Green-Compute is a **Carbon-Aware Middleware**. It decouples the *request time* 
 | :--- | :--- | :--- |
 | **Backend Framework** | **FastAPI (Python)** | High-performance, asynchronous, and provides automatic Swagger documentation. |
 | **Orchestration** | **LangGraph** | Enables "Stateful Multi-Agent" workflows that can pause, loop, and resume intelligently. |
-| **Intelligence** | **Gemini 1.5 Flash** | Used for Triage (classifying task urgency) and Report Generation. |
-| **Database** | **SQLModel / SQLite** | Combines SQLAlchemy with Pydantic for clean, persistent local storage. |
+| **Intelligence** | **Google Gemini** (`gemini-3.5-flash-lite`, configurable) | Triage (classifying task urgency) and running the workload itself. |
+| **Database** | **SQLModel / SQLite + PostgreSQL** | SQLite locally, PostgreSQL in production; same models for both. |
 | **Frontend** | **React (Vite)** | Modern, fast, and component-based UI development. |
 | **Styling** | **Tailwind CSS v4** | Advanced utility-first CSS for premium 'Pro' aesthetics. |
 | **Visualizations** | **Recharts** | Interactive, high-fidelity SVG graphs for carbon telemetry. |
@@ -37,7 +37,7 @@ Unlike standard scripts, we use a **State Graph** (`agents/graph.py`). Every tas
 2.  **Scheduler Node**: The most critical node. It fetches live grid data and compares the `current_intensity` against the `P30_threshold`.
     -   *If Current <= P30*: The task moves to **Execution**.
     -   *If Current > P30*: The graph sets `is_paused = True` and saves the state to the DB.
-3.  **Execution Node**: Simulates the AI workload, calculates actual carbon saved, and marks the task as `COMPLETED`.
+3.  **Execution** (`services/task_runner.py`): runs the prompt on Gemini, records the real token count, calculates emissions from real grid intensities, signs the result, and marks the task `COMPLETED`. The same runner is used straight after scheduling and by the background worker when a paused task's grid turns green, so paused tasks always resume.
 
 ---
 
@@ -63,7 +63,8 @@ The system uses a **P30 (30th Percentile) Strategy** to define "Green Energy."
 -   `db/models.py`: Defines the database schema (SQLModel).
 -   `utils/reporting.py`: Generates the **ESG Carbon Certificates (PDF)**.
 -   `utils/security.py`: Handles **HMAC signing** and QR code data verification.
--   `workers/main.py`: The background process that re-checks paused tasks every 60 seconds.
+-   `services/task_runner.py`: Runs tasks and resumes paused ones (called by the worker loop in `main.py` every 60 seconds).
+-   `core/emissions.py`: Turns token counts and grid intensities into emissions figures.
 
 ### 💻 Frontend (`frontend/src/`)
 -   `App.tsx`: The layout engine and Tab-based navigation controller.
@@ -71,7 +72,8 @@ The system uses a **P30 (30th Percentile) Strategy** to define "Green Energy."
     -   `StatusOrb.tsx`: The glowing status indicator.
     -   `IntensityGraph.tsx`: The 48h forecast chart.
     -   `ActiveTasksCard.tsx`: The running workload list.
--   `components/tabs/`: Contains the page views (Compute, Reports, Settings).
+-   `components/tabs/`: Contains the page views (Compute, Reports).
+-   `pages/VerificationPage.tsx`: The public certificate verification page (`/verify/:id?sig=...`).
 -   `api.ts`: Centralizes all Axios calls to the backend.
 
 ---
@@ -82,7 +84,11 @@ The system uses a **P30 (30th Percentile) Strategy** to define "Green Energy."
 -   `GET /carbon`: Returns live grid intensity, P30 threshold, and "GREEN/DIRTY" status.
 -   `POST /tasks`: Submits a new AI workload for orchestration.
 -   `GET /tasks`: Lists all historical tasks (used for persistence).
--   `GET /certificate/{id}`: Generates a signed PDF sustainability receipt.
+-   `GET /certificate/{id}`: Generates the signed PDF certificate.
+-   `GET /verify/{id}?sig=...`: Re-checks a certificate signature against the stored figures.
+-   `GET /forecast?region=`: The 48h intensity forecast and P30 threshold.
+-   `GET /grid-mix`: The live UK generation mix.
+-   `GET /stats`: Totals across all completed tasks.
 
 ### External (Our Sources)
 -   **UK Carbon Intensity API**: Public resource providing real-time grid data.
@@ -97,12 +103,12 @@ The system uses a **P30 (30th Percentile) Strategy** to define "Green Energy."
 2.  `python -m venv venv` 
 3.  `source venv/bin/activate` (or `.\venv\Scripts\Activate.ps1`)
 4.  `pip install -r requirements.txt`
-5.  `uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload`
+5.  `uvicorn app.main:app --port 8000`
 
 ### Frontend
 1.  `cd frontend`
 2.  `npm install`
-3.  `npm run dev` (Runs on http://localhost:5173)
+3.  `npm run dev -- --port 3006` (Runs on http://localhost:3006)
 
 ---
 
@@ -112,10 +118,10 @@ The system uses a **P30 (30th Percentile) Strategy** to define "Green Energy."
 A: It's agentic because the software uses LLM reasoning to decide *when* to execute a task based on dynamic environment data (carbon intensity), rather than following a hard-coded script.
 
 **Q: What happens if the Gemini API key is missing?**
-A: The system automatically falls back to a **MockLLM** I built. It simulates the AI reasoning so the project remains fully functional for demonstrations.
+A: The system falls back to a built-in **MockLLM** so the project still runs; certificates then name the model as "mock". In production mode the server refuses to start without a key.
 
 **Q: How do you prevent data loss on page reload?**
-A: We use a persistent **SQLite database**. Every time the frontend loads, it calls `GET /tasks` to restore the entire history and state of all workloads.
+A: We use a persistent database (**SQLite** locally, **PostgreSQL** when deployed). Every time the frontend loads, it calls `GET /tasks` to restore the entire history and state of all workloads.
 
 **Q: Is the certificate authentic?**
-A: Yes. Every certificate is signed using **HMAC-SHA256** with a secret key. If the data is changed, the signature will no longer match, making it audit-proof.
+A: Every certificate is signed with **HMAC-SHA256** over its figures (task, time, region, grid intensities, tokens and emissions). The verification page recomputes the signature from the stored figures, so an edited certificate or database row fails verification. The figures themselves are estimates: UK grid data is live, other regions are simulated, and energy is estimated from token counts (see README).

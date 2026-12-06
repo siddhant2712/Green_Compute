@@ -1,13 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { Globe, ArrowRight, Zap, CheckCircle2, Clock } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import type { GlobalOptimization } from '../../api';
 
 interface Props {
-  optimization: {
-    best_region: string;
-    intensities: Record<string, number>;
-    scores: Record<string, number>;
-  };
+  optimization: GlobalOptimization;
   selectedRegion: string;
   onRegionChange: (region: string) => void;
 }
@@ -38,7 +35,7 @@ const GlobalOptimizerWidget: React.FC<Props> = ({ optimization, selectedRegion, 
   const maxIntensity = Math.max(...Object.values(optimization.intensities));
 
   // Tick every 30 seconds to keep local times fresh (forces re-render for clock display)
-  const [_tick, setTick] = useState(0);
+  const [, setTick] = useState(0);
   useEffect(() => {
     const id = setInterval(() => setTick(t => t + 1), 30_000);
     return () => clearInterval(id);
@@ -55,7 +52,7 @@ const GlobalOptimizerWidget: React.FC<Props> = ({ optimization, selectedRegion, 
           <div className="flex items-center gap-2">
             <Globe size={14} className="text-blue-400 group-hover:rotate-180 transition-transform duration-[3s]" />
             <span className="text-[10px] font-bold text-blue-400 uppercase tracking-widest">
-              Multi-Node Registry Active
+              Lowest carbon + latency wins
             </span>
           </div>
         </div>
@@ -113,6 +110,15 @@ const GlobalOptimizerWidget: React.FC<Props> = ({ optimization, selectedRegion, 
                       >
                         Best
                       </motion.span>
+                    )}
+                    {optimization.regions?.[id]?.simulated ? (
+                      <span className="text-[8px] font-bold text-amber-400/80 uppercase tracking-tighter bg-amber-500/10 px-1.5 py-0.5 rounded-full" title={optimization.regions[id].source}>
+                        Sim
+                      </span>
+                    ) : (
+                      <span className="text-[8px] font-bold text-green-500/80 uppercase tracking-tighter bg-green-500/10 px-1.5 py-0.5 rounded-full" title={optimization.regions?.[id]?.source}>
+                        Live
+                      </span>
                     )}
                     {/* Live local time */}
                     <span className="ml-auto flex items-center gap-1 text-[9px] font-mono text-slate-600">

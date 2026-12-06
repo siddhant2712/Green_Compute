@@ -1,10 +1,10 @@
-import React, { useMemo, useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
-import { Settings } from 'lucide-react';
+import { getForecast } from '../../api';
+import type { Forecast } from '../../api';
 
 interface Props {
   current: number;
-  p30: number;
   region?: string;
 }
 
@@ -15,160 +15,128 @@ const REGION_TZ: Record<string, string> = {
   US: 'America/Los_Angeles',
 };
 
-/** Returns the current { hour, minute } in the given IANA timezone */
-const getRegionTime = (tz: string): { hour: number; minute: number; label: string } => {
-  const now = new Date();
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: tz,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(now);
+const fmt = (iso: string, tz: string, opts: Intl.DateTimeFormatOptions) =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour12: false, ...opts }).format(new Date(iso));
 
-  const hour = parseInt(parts.find(p => p.type === 'hour')!.value, 10);
-  const minute = parseInt(parts.find(p => p.type === 'minute')!.value, 10);
-  const label = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-  return { hour, minute, label };
-};
-
-/** Format an hour (0-23) as "HH:00" */
-const fmtHour = (h: number) => `${String(h % 24).padStart(2, '0')}:00`;
-
-const IntensityGraph: React.FC<Props> = ({ current, p30, region = 'UK' }) => {
+const IntensityGraph: React.FC<Props> = ({ current, region = 'UK' }) => {
   const tz = REGION_TZ[region] ?? 'UTC';
-  
-  const [_, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => setTick(t => t + 1), 30000);
-    return () => clearInterval(id);
-  }, []);
+  const [loaded, setLoaded] = useState<Forecast | null>(null);
+  // Only show a forecast that belongs to the region currently selected
+  const forecast = loaded?.region === region ? loaded : null;
+  const [failed, setFailed] = useState(false);
 
-  const { hour: nowHour, minute: nowMin, label: nowLabel } = getRegionTime(tz);
-  const nowFraction = (nowHour + nowMin / 60) / 24;
+  useEffect(() => {
+    let cancelled = false;
+    const load = () =>
+      getForecast(region)
+        .then(f => { if (!cancelled) { setLoaded(f); setFailed(false); } })
+        .catch(() => { if (!cancelled) setFailed(true); });
+    const first = setTimeout(load, 0);
+    const id = setInterval(load, 10 * 60_000);
+    return () => { cancelled = true; clearTimeout(first); clearInterval(id); };
+  }, [region]);
 
   const data = useMemo(() => {
-    const slots = [0, 4, 8, 12, 16, 20, 23.9];
-    const points = slots.map(h => {
-      const distFromNow = Math.abs(h - (nowHour + nowMin/60));
-      const offset = distFromNow < 1 ? 0 : (h % 3 === 0 ? 15 : -8);
-      return {
-        time: fmtHour(Math.floor(h)),
-        intensity: Math.max(10, p30 + offset),
-        isNow: false,
-        absTime: h
-      };
-    });
+    if (!forecast) return [];
+    return forecast.points.map((p, i) => ({
+      time: p.time,
+      // The first slot is "now": show the measured value rather than the forecast
+      intensity: i === 0 ? current : Math.round(p.intensity),
+    }));
+  }, [forecast, current]);
 
-    // Insert actual "Now" point
-    const nowPoint = { 
-      time: nowLabel, 
-      intensity: current, 
-      isNow: true,
-      absTime: nowHour + nowMin/60
-    };
-
-    const insertIdx = points.findIndex(p => p.absTime > nowPoint.absTime);
-    if (insertIdx === -1) {
-      points.push(nowPoint);
-    } else {
-      points.splice(insertIdx, 0, nowPoint);
-    }
-
-    return points.sort((a, b) => a.absTime - b.absTime);
-  }, [nowHour, nowMin, current, p30, nowLabel]);
-
-  const nowPoint = data.find(d => d.isNow) || data[0];
-  const nowLeft = 0.05 + (nowFraction * 0.92); // Adjusted for typical Recharts chart area
+  const p30 = forecast?.p30_threshold ?? 0;
+  const greenSlots = data.filter(d => d.intensity <= p30).length;
+  const yMax = Math.ceil((Math.max(current, ...data.map(d => d.intensity)) * 1.15) / 50) * 50 || 300;
 
   return (
-    <div className="glass p-8 rounded-[32px] h-full flex flex-col group relative overflow-hidden">
-      <div className="flex justify-between items-start mb-12">
+    <div className="glass p-8 rounded-[32px] h-full flex flex-col relative overflow-hidden">
+      <div className="flex justify-between items-start mb-6">
         <div>
           <h3 className="text-[10px] font-bold tracking-[0.2em] uppercase text-slate-500 mb-1">
-            Current Energy Grid Intensity
+            Grid Carbon Intensity · Next 48h
           </h3>
           <div className="flex items-center gap-2">
-            <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></div>
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">
-              Live {region} Node
+            <div className={`w-1.5 h-1.5 rounded-full ${forecast?.simulated ? 'bg-amber-400' : 'bg-green-500 animate-pulse'}`}></div>
+            <span className={`text-[10px] font-bold uppercase tracking-widest ${forecast?.simulated ? 'text-amber-400/80' : 'text-slate-400'}`}>
+              {forecast ? (forecast.simulated ? `${region} · simulated data` : `${region} · live forecast`) : region}
             </span>
           </div>
         </div>
         <div className="text-right">
-          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-0.5">Local Time</p>
-          <p className="text-sm font-bold font-mono text-white">{nowLabel}</p>
+          <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-0.5">Now</p>
+          <p className="text-sm font-bold font-mono text-white">
+            {Math.round(current)} <span className="text-[9px] text-slate-500">gCO₂/kWh</span>
+          </p>
         </div>
       </div>
 
-      <div className="flex-1 min-h-[220px] relative">
-        <div
-          className="absolute z-20 pointer-events-none transition-all duration-1000"
-          style={{
-            left: `${nowLeft * 100}%`,
-            top: `${100 - (current / 350) * 100}%`,
-            transform: 'translate(-50%, -100%) translateY(-20px)',
-          }}
-        >
-          <div className="bg-slate-900/90 backdrop-blur-md border border-white/10 px-3 py-2 rounded-xl text-center shadow-xl">
-            <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest mb-0.5">Now · {nowLabel}</p>
-            <p className="text-sm font-bold text-white leading-none">
-              <span className="text-green-500">{current}</span> <span className="text-[9px] font-medium opacity-50">gCO₂/kWh</span>
-            </p>
-            <div className="absolute left-1/2 -translate-x-1/2 top-full w-px h-4 bg-white/20"></div>
-          </div>
-        </div>
-
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-            <defs>
-              <linearGradient id="colorIntensity" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#22c55e" stopOpacity={0.15} />
-                <stop offset="95%" stopColor="#22c55e" stopOpacity={0} />
-              </linearGradient>
-            </defs>
-            <XAxis
-              dataKey="time"
-              axisLine={false}
-              tickLine={false}
-              tick={{ fill: '#475569', fontSize: 10, fontWeight: 600 }}
-              dy={15}
-            />
-            <YAxis
-              domain={[0, 300]}
-              axisLine={false}
-              tickLine={false}
-              tick={{ fill: '#475569', fontSize: 10, fontWeight: 600 }}
-            />
-            <Tooltip content={() => null} />
-
-            <ReferenceLine y={p30} stroke="#22c55e" strokeDasharray="5 5" opacity={0.3} />
-
-            <Area
-              type="monotone"
-              dataKey="intensity"
-              stroke="#22c55e"
-              strokeWidth={3}
-              fillOpacity={1}
-              fill="url(#colorIntensity)"
-              animationDuration={2000}
-            />
-
-            <ReferenceDot
-              x={nowPoint.time}
-              y={current}
-              r={6}
-              fill="#fff"
-              stroke="#22c55e"
-              strokeWidth={3}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
+      <div className="flex-1 min-h-[220px]">
+        {failed && !forecast ? (
+          <p className="text-xs text-slate-500 text-center mt-20">Forecast unavailable right now.</p>
+        ) : !forecast ? (
+          <div className="mx-auto mt-20 w-8 h-8 border-2 border-green-500/20 border-t-green-500 rounded-full animate-spin" />
+        ) : (
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={data} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+              <defs>
+                <linearGradient id="colorIntensity" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#22c55e" stopOpacity={0.15} />
+                  <stop offset="95%" stopColor="#22c55e" stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <XAxis
+                dataKey="time"
+                axisLine={false}
+                tickLine={false}
+                minTickGap={40}
+                tickFormatter={(t: string) => fmt(t, tz, { hour: '2-digit', minute: '2-digit' })}
+                tick={{ fill: '#475569', fontSize: 10, fontWeight: 600 }}
+                dy={10}
+              />
+              <YAxis
+                domain={[0, yMax]}
+                axisLine={false}
+                tickLine={false}
+                tick={{ fill: '#475569', fontSize: 10, fontWeight: 600 }}
+              />
+              <Tooltip
+                contentStyle={{ background: 'rgba(15,23,42,0.95)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 12, fontSize: 11 }}
+                labelStyle={{ color: '#94a3b8' }}
+                labelFormatter={(t) => fmt(String(t), tz, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}
+                formatter={(v) => [`${v} gCO₂/kWh`, 'Intensity']}
+              />
+              <ReferenceLine
+                y={p30}
+                stroke="#22c55e"
+                strokeDasharray="5 5"
+                opacity={0.6}
+                label={{ value: `P30 ${Math.round(p30)}`, position: 'insideTopRight', fill: '#22c55e', fontSize: 10 }}
+              />
+              <Area
+                type="monotone"
+                dataKey="intensity"
+                stroke="#22c55e"
+                strokeWidth={2.5}
+                fillOpacity={1}
+                fill="url(#colorIntensity)"
+                animationDuration={1200}
+              />
+              {data.length > 0 && (
+                <ReferenceDot x={data[0].time} y={current} r={6} fill="#fff" stroke="#22c55e" strokeWidth={3} />
+              )}
+            </AreaChart>
+          </ResponsiveContainer>
+        )}
       </div>
 
-      <div className="mt-8 flex justify-between items-center text-[10px] font-bold text-slate-600 uppercase tracking-widest px-2">
-        <span>00:00</span>
-        <span className="text-slate-400">Local Time ({region})</span>
-        <span>23:59</span>
+      <div className="mt-6 flex justify-between items-center text-[10px] font-bold text-slate-600 uppercase tracking-widest px-2">
+        <span>Times in {region} local time</span>
+        {forecast && (
+          <span className="text-slate-400">
+            {greenSlots} of {data.length} slots below P30
+          </span>
+        )}
       </div>
     </div>
   );

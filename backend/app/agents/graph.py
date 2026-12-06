@@ -1,41 +1,22 @@
 from langgraph.graph import StateGraph, END
 from app.agents.state import AgentState
-from app.agents.nodes import triage_node, scheduler_node, execution_node, monitor_node
+from app.agents.nodes import triage_node, scheduler_node
+
 
 def create_graph():
-    workflow = StateGraph(AgentState)
+    """Decision graph: triage (Gemini) -> scheduler (grid data).
 
-    # Add Nodes
+    It ends with either is_paused=True (wait for a greener grid) or a chosen region. Running the
+    workload itself is done by app.services.task_runner.execute_task, both straight after this graph
+    and later from the background worker, so paused tasks resume without needing graph checkpoints.
+    """
+    workflow = StateGraph(AgentState)
     workflow.add_node("triage", triage_node)
     workflow.add_node("scheduler", scheduler_node)
-    workflow.add_node("execution", execution_node)
-    workflow.add_node("monitor", monitor_node)
-
-    # Set Entry Point
     workflow.set_entry_point("triage")
-
-    # Add Transitions
     workflow.add_edge("triage", "scheduler")
-    
-    # Conditional edge from scheduler: if paused, go to END (to wait for worker); else go to execution
-    def route_after_scheduler(state: AgentState):
-        if state["is_paused"]:
-            return END
-        return "execution"
-
-    workflow.add_conditional_edges(
-        "scheduler",
-        route_after_scheduler,
-        {
-            END: END,
-            "execution": "execution"
-        }
-    )
-
-    workflow.add_edge("execution", "monitor")
-    workflow.add_edge("monitor", END)
-
+    workflow.add_edge("scheduler", END)
     return workflow.compile()
 
-# Generate the app
+
 app_graph = create_graph()
