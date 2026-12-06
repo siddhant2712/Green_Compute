@@ -96,7 +96,7 @@ const DashboardView: React.FC<Props> = ({ status, tasks, stats, apiOnline, selec
           transition={{ duration: 0.6, delay: 0.35 }}
           className="h-[400px]"
         >
-          <EnergyMixCard />
+          <EnergyMixCard region={selectedRegion} intensity={status.global_optimization?.intensities?.[selectedRegion]} />
         </motion.div>
 
         <motion.div

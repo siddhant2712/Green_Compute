@@ -6,7 +6,12 @@ import type { GridMix, Stats } from '../../api';
 
 const LOW_CARBON = new Set(['wind', 'solar', 'hydro', 'nuclear', 'biomass']);
 
-export const EnergyMixCard: React.FC = () => {
+const REGION_NAMES: Record<string, string> = {
+  UK: 'UK', IN: 'India', DE: 'Germany', US: 'USA West',
+};
+
+// Only the UK has a live generation-mix source; the other regions are simulated and have no fuel breakdown
+export const EnergyMixCard: React.FC<{ region?: string; intensity?: number }> = ({ region = 'UK', intensity }) => {
   const [mix, setMix] = useState<GridMix | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -16,6 +21,27 @@ export const EnergyMixCard: React.FC = () => {
     const id = setInterval(load, 5 * 60_000);
     return () => clearInterval(id);
   }, []);
+
+  if (region !== 'UK') {
+    const name = REGION_NAMES[region] ?? region;
+    return (
+      <div className="glass p-8 rounded-[32px] h-full flex flex-col relative overflow-hidden">
+        <div className="mb-6">
+          <h3 className="text-[10px] font-bold tracking-[0.2em] uppercase text-slate-500 mb-1">{name} Generation Mix</h3>
+          <span className="text-[10px] font-bold text-amber-400/80 uppercase tracking-widest">Simulated region · no live data</span>
+        </div>
+        <div className="m-auto text-center max-w-xs">
+          <Zap className="mx-auto mb-3 text-slate-700" size={28} />
+          <p className="text-sm text-slate-300 mb-2">No generation-mix data for {name}.</p>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            This region's carbon intensity comes from a time-of-day model
+            {intensity != null && <> (currently <b className="text-slate-300">{Math.round(intensity)} g/kWh</b>, simulated)</>}
+            , not a live grid feed, so there is no real fuel breakdown to show. Select the UK to see live data.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const fuels = mix ? [...mix.mix].filter(f => f.perc > 0).sort((a, b) => b.perc - a.perc).slice(0, 6) : [];
 
